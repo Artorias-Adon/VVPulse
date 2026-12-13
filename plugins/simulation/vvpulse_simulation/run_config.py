@@ -1,0 +1,234 @@
+"""Explicit source selection and per-channel excitation settings."""
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout,
+    QWidget,
+)
+
+from .circuit import Circuit, MAX_SUBSTEPS
+from .excitation import Excitation, Wave
+from .model import _timestamp
+
+STYLE = """
+QDialog {background:#f5f8fb;}
+QLabel {color:#183650; background:transparent; font-size:14px;}
+QLabel#heading {font-size:20px; font-weight:700;}
+QLabel#hint {color:#506a82; font-size:13px;}
+QLabel#error {color:#a33e18;}
+QTabWidget::pane, QScrollArea {border:0; background:white;}
+QTabBar::tab {padding:9px 18px; color:#425e77; background:#e2eaf1;}
+QTabBar::tab:selected {background:#143b59; color:white;}
+QWidget#panel {background:white;}
+QLineEdit, QSpinBox, QComboBox {color:#163452; background:white; border:1px solid #c1d2df;
+ border-radius:4px; padding:6px; font-size:14px;}
+QLineEdit:focus {border:1px solid #007f77;}
+QLineEdit:disabled {border-color:transparent; background:#f0f4f7;}
+QPushButton {padding:8px 15px; color:#163452; border:1px solid #c1d2df; background:white;
+ border-radius:5px; font-size:14px;}
+QPushButton:hover {border:1px solid #007f77;}
+QPushButton#primary {background:#007f77; color:white; border-color:#007f77;}
+"""
+
+
+def label(text, style=""):
+    widget = QLabel()
+    widget.setTextFormat(Qt.PlainText)
+    widget.setText(text)
+    widget.setObjectName(style)
+    return widget
+
+
+def choose_action(parent):
+    dialog = QDialog(parent)
+    dialog.setStyleSheet(STYLE)
+    dialog.setWindowTitle("仿真与测量")
+    dialog.setMinimumWidth(440)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(22, 20, 22, 20)
+    layout.setSpacing(10)
+    layout.addWidget(label("选择起点", "heading"))
+    for code, title, hint in (
+        (2, "绘制或编辑电路", "从空白原理图开始，或打开已有电路继续编辑。"),
+        (1, "打开电路模型或 RC 测量", "选择 .circuit.json 配置仿真，或选 CSV 做一阶 RC 分析。"),
+        (3, "转换 VVPhmi 记录", "从本地数据记录 CSV 选择电压列，转换到新文件。"),
+    ):
+        button = QPushButton(title)
+        if code == 2:
+            button.setObjectName("primary")
+        button.clicked.connect(lambda checked=False, result=code: dialog.done(result))
+        layout.addWidget(button)
+        layout.addWidget(label(hint, "hint"))
+        layout.addSpacing(10)
+    cancel = QPushButton("取消")
+    cancel.clicked.connect(dialog.reject)
+    layout.addWidget(cancel, alignment=Qt.AlignRight)
+    try:
+        return dialog.exec()
+    finally:
+        dialog.deleteLater()
+
+
+class Channel:
+    def __init__(self, grid, row, name, units):
+        self.name = name
+        self.mode = QComboBox()
+        for title, shape in (("常值", "constant"), ("阶跃", "step"), ("正弦", "sine"), ("PWM", "pwm")):
+            if units == "0/1" and shape == "sine":
+                continue
+            self.mode.addItem(title, shape)
+        title = label(f"{name}  /  {units}")
+        title.setToolTip(title.text())
+        title.setMaximumWidth(175)
+        grid.addWidget(title, row, 0)
+        grid.addWidget(self.mode, row, 1)
+        self.fields = []
+        for column in range(4):
+            field = QLineEdit()
+            field.setMinimumWidth(74)
+            field.setAccessibleName(f"{name} 参数 {column + 1}")
+            grid.addWidget(field, row, column + 2)
+            self.fields.append(field)
+        self.history = {}
+        self.current = None
+        self.mode.currentIndexChanged.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self):
+        if self.current:
+            self.history[self.current] = [field.text() for field in self.fields]
+        self.current = self.mode.currentData()
+        titles = {
+            "constant": ["常值"],
+            "step": ["切换前", "切换后", "切换时刻 / s"],
+            "sine": ["偏置", "幅值", "频率 / Hz"],
+            "pwm": ["低电平", "高电平", "频率 / Hz", "占空比 / %"],
+        }[self.current]
+        values = self.history.get(self.current, ["", "", "", ""])
+        for i, field in enumerate(self.fields):
+            active = i < len(titles)
+            field.setEnabled(active)
+            field.setText(values[i])
+            field.setPlaceholderText(titles[i] if active else "")
+            field.setToolTip(titles[i] if active else "")
+
+    def wave(self):
+        a, b, rate, duty = (f.text() for f in self.fields)
+        try:
+            return Wave(self.current, float(a), float(b) if self.current != "constant" else 0.0,
+                        _timestamp(rate) if self.current == "step" else 0,
+                        float(rate) if self.current in ("sine", "pwm") else 0.0,
+                        float(duty) if self.current == "pwm" else 50.0)
+        except ValueError as exc:
+            raise ValueError(f"{self.name} · 请填写所有启用的数值参数，时间精确到纳秒") from exc
+
+
+class RunConfig(QDialog):
+    def __init__(self, parent, circuit: Circuit, *, prefer_csv=False):
+        super().__init__(parent)
+        self.circuit = circuit
+        self.source = None
+        self.path = None
+        self.setWindowTitle("运行设置  ·  " + circuit.name)
+        self.setStyleSheet(STYLE)
+        self.resize(900, 460)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+        layout.addWidget(label("运行设置", "heading"))
+        layout.addWidget(label(f"{len(circuit.elements)} 个元件    ·    {len(circuit.channels)} 路驱动"
+                               f"    ·    {len(circuit.probes)} 个探针    ·    本地离线计算", "hint"))
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs)
+        synthetic = QWidget()
+        synthetic.setObjectName("panel")
+        self.tabs.addTab(synthetic, "生成激励")
+        body = QVBoxLayout(synthetic)
+        params = QHBoxLayout()
+        self.step = QLineEdit("0.0001")
+        self.duration = QLineEdit("0.1")
+        for title, field in (("采样步长 / s", self.step), ("总时长 / s", self.duration)):
+            params.addWidget(label(title))
+            params.addWidget(field)
+        body.addLayout(params)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        panel = QWidget()
+        panel.setObjectName("panel")
+        scroll.setWidget(panel)
+        body.addWidget(scroll)
+        grid = QGridLayout(panel)
+        grid.setAlignment(Qt.AlignTop)
+        for i, title in enumerate(("通道 / 单位", "波形", "初值 / 偏置 / 低", "终值 / 幅值 / 高",
+                                   "时刻 s / 频率 Hz", "占空比 %")):
+            grid.addWidget(label(title, "hint"), 0, i)
+        self.channels = []
+        for i, name in enumerate(circuit.channels, 1):
+            units = sorted({{"V": "V", "I": "A", "S": "0/1"}[item.kind]
+                            for item in circuit.elements if item.channel == name})
+            self.channels.append(Channel(grid, i, name, " · ".join(units)))
+        if not self.channels:
+            grid.addWidget(label("全部源均为固定值，只需指定采样步长和时长。"), 1, 0, 1, 6)
+        body.addWidget(label("每周期至少 4 个间隔。PWM 高低电平各至少 1 个间隔。门控只填 0 或 1。", "hint"))
+        recording = QWidget()
+        recording.setObjectName("panel")
+        self.tabs.addTab(recording, "载入测量 CSV")
+        fields = QVBoxLayout(recording)
+        fields.addWidget(label("必填列    " + ", ".join(("time_s", *circuit.channels))))
+        fields.addWidget(label("可选实测    " + ", ".join(
+            f"measured_{p.id} / {p.unit}" for p in circuit.probes), "hint"))
+        for item in recording.findChildren(QLabel):
+            item.setWordWrap(True)
+        self.file_name = label("尚未选择记录", "hint")
+        fields.addWidget(self.file_name)
+        pick = QPushButton("选择本地 CSV…")
+        pick.clicked.connect(self.pick)
+        fields.addWidget(pick, alignment=Qt.AlignLeft)
+        fields.addStretch()
+        self.tabs.setCurrentIndex(1 if prefer_csv else 0)
+        footer = QHBoxLayout()
+        footer.addWidget(label("每个采样间隔的积分子步"))
+        self.steps = QSpinBox()
+        self.steps.setRange(0, MAX_SUBSTEPS)
+        self.steps.setSpecialValueText("自动")
+        footer.addWidget(self.steps)
+        footer.addWidget(label("自动沿用记录中的设置，未提供时取 1。", "hint"))
+        footer.addStretch()
+        layout.addLayout(footer)
+        self.error = label("", "error")
+        self.error.setWordWrap(True)
+        layout.addWidget(self.error)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
+        buttons.button(QDialogButtonBox.Ok).setText("运行仿真")
+        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def pick(self):
+        name, _ = QFileDialog.getOpenFileName(self, "选择驱动和实测记录", "", "CSV (*.csv)")
+        if name:
+            self.path = Path(name)
+            self.file_name.setText(self.path.name)
+
+    def accept(self):
+        if self.tabs.currentIndex() == 1:
+            if self.path is None:
+                self.pick()
+            if self.path is None:
+                return
+            self.source = self.path
+        else:
+            try:
+                source = Excitation(_timestamp(self.step.text()), _timestamp(self.duration.text()),
+                                    {row.name: row.wave() for row in self.channels})
+                source.validate(self.circuit, self.steps.value() or 1)
+            except ValueError as exc:
+                self.error.setText(str(exc))
+                return
+            self.source = source
+        super().accept()

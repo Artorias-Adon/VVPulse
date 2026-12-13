@@ -67,14 +67,20 @@ class InstallerTests(unittest.TestCase):
         manifest = (WINDOWS / "VVPulse.iss").read_text("utf-8")
         self.assertEqual(build["PLUGINS"], COMPONENT_IDS)
         self.assertIn("PrivilegesRequired=lowest", manifest)
-        self.assertIn('Name: "studio"; Description: "Studio only"', manifest)
+        self.assertTrue(manifest.startswith("\ufeff"))
+        self.assertIn('Name: "studio"; Description: "仅安装工作台"', manifest)
+        self.assertIn('Name: "full"; Description: "工作台和全部插件"', manifest)
+        self.assertIn('Name: "custom"; Description: "自定义安装"', manifest)
+        self.assertIn("WizardSelectComponents=选择组件", manifest)
+        self.assertIn("AppPublisherURL=https://github.com/Artorias-Adon/VVPulse", manifest)
+        self.assertIn(r"SetupIconFile={#Stage}\VVPulse.ico", manifest)
         with tempfile.TemporaryDirectory() as tmp:
             components = Path(tmp) / "components"
             for name in build["PLUGINS"]:
                 package = components / name / f"vvpulse_{name}"
                 package.mkdir(parents=True)
                 (package / "__init__.py").touch()
-                self.assertIn(f'Name: "{name}"; Description:', manifest)
+                self.assertRegex(manifest, f'Name: "{name}"; Description: "[^"]*[一-鿿]')
                 self.assertIn(f"Components: {name};", manifest)
             build["write_removal_list"](components)
             lines = (Path(tmp) / "remove-components.iss").read_text("ascii").splitlines()

@@ -20,7 +20,9 @@ MODULES = {
     "recordings": {"__init__", "recording", "preview"},
     "logic": {"__init__", "__main__", "compiler", "preview"},
     "simulation": {"__init__", "__main__", "model", "preview", "identification",
-                   "vvphmi", "circuit", "circuit_io", "circuit_ui"},
+                   "vvphmi", "circuit", "circuit_io", "circuit_ui", "excitation",
+                   "run_config", "schematic", "schematic_model", "vvphmi_ui",
+                   "waveform", "binding", "binding_ui"},
     "designer": {"__init__", "model", "canvas", "preview"},
     "bridge": {"__init__", "client", "capture", "preview"},
 }
@@ -109,7 +111,8 @@ def freeze(dist, work):
     launcher = work / "launcher.py"
     launcher.write_text((HERE / "launcher.py").read_text("utf-8").replace(
         "{}  # BUILD_MANIFEST", repr(manifest)), "utf-8")
-    icon = work / "VVPulse.ico"
+    # Reuse the generated artwork for Inno after the scratch directory is gone.
+    icon = dist / "VVPulse.ico"
     make_icon(icon)
     options = []
     for name in PLUGINS:
@@ -117,7 +120,7 @@ def freeze(dist, work):
     # Provider code stays outside the executable. Include its shared runtime dependencies.
     for name in ("csv", "decimal", "bisect", "operator", "concurrent.futures.thread",
                  "argparse", "json", "math", "threading", "datetime", "functools",
-                 "PySide6.QtNetwork", "ctypes.wintypes", "uuid", "time", "stat"):
+                 "PySide6.QtNetwork", "ctypes.wintypes", "uuid", "time", "stat", "fractions"):
         options += ["--hidden-import", name]
     subprocess.run([
         sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noupx",

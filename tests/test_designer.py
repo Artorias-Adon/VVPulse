@@ -41,6 +41,23 @@ class ModelTests(unittest.TestCase):
         d.move("new", 10, 20)
         self.assertEqual(d.redo_stack, [])
 
+    def test_primary_rotation_preserves_other_device_slots(self):
+        d = self.design
+        for row in (Signal("f", "b", "频率"), Signal("i", "a", "电流"), Signal("p", "a", "功率")):
+            d.set_signal(None, row)
+        original = d.project
+        d.set_primary(3)
+        self.assertEqual([s.id for s in d.project.signals], ["p", "f", "v", "i"])
+        d.undo()
+        self.assertEqual(d.project, original)
+        d.redo()
+        with tempfile.TemporaryDirectory() as temp:
+            path = d.save_as(Path(temp) / "test")
+            runtime = Runtime(Project.load(path))
+            self.assertEqual(runtime.signals_for("a")[0].id, "p")
+        with self.assertRaises(ProjectError):
+            d.set_primary(-1)
+
     def test_failed_operation_leaves_redo_intact(self):
         d = self.design
         d.rename("新标题")
@@ -109,7 +126,9 @@ class InteractionTests(unittest.TestCase):
             try:
                 for key, value in values.items():
                     field = modal.fields[key]
-                    if isinstance(field, QComboBox):
+                    if isinstance(field, QComboBox) and field.isEditable():
+                        field.setEditText(value)
+                    elif isinstance(field, QComboBox):
                         field.setCurrentIndex(field.findData(value))
                     else:
                         field.setText(value)
@@ -180,6 +199,24 @@ class InteractionTests(unittest.TestCase):
             with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
                 w.load()
             self.assertEqual(w.design.project, Project.load(path))
+
+    def test_choose_primary_and_free_device_type(self):
+        w = self.window
+        self.form(w.add_node, name="输入", identifier="a", kind="交流")
+        self.assertEqual(w.design.node("a").kind, "交流")
+        self.form(w.edit_device.click, kind="自定义类型")
+        self.assertEqual(w.design.node("a").kind, "自定义类型")
+        self.form(w.actions[0][0].click, name="电压", identifier="u", unit="V")
+        self.assertFalse(w.primary.isEnabled())
+        self.form(w.actions[0][0].click, name="频率", identifier="f", unit="Hz")
+        self.assertTrue(w.primary.isEnabled())
+        w.primary.click()
+        self.assertIn("主读数", w.rows[0].item(0).text())
+        self.assertEqual(w.design.project.signals[0].id, "f")
+        w.undo_button.click()
+        self.assertEqual(w.design.project.signals[0].id, "u")
+        w.redo_button.click()
+        self.assertEqual(w.design.project.signals[0].id, "f")
 
     def test_provider_cancel_and_open_do_not_mutate_source(self):
         from PySide6.QtCore import QTimer

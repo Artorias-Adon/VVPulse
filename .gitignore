@@ -20,5 +20,28 @@ Thumbs.db
 
 # Keep local projects and measurements outside the public source tree.
 *.vvp.json
+*.schematic.json
+*.circuit.json
+*.logic.json
+*.binding.json
+*.vvpplugin
 *.csv
+*.tsv
+*.recording.json
+*.recording.jsonl
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db-wal
+*.db-shm
+*.mat
+*.h5
+*.hdf5
+*.npy
+*.npz
+*.tdms
 *.log

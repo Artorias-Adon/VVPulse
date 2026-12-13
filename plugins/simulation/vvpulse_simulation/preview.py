@@ -4,15 +4,15 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QTableView, QVBoxLayout, QWidget,
+    QLineEdit, QMessageBox, QPushButton, QTableView, QVBoxLayout,
 )
 
 from .identification import Estimate, fit
-from .model import Reading, Trace, simulate
+from .model import Reading, Trace, recording_origin, simulate
+from .waveform import Plot
 
 
 class Samples(QAbstractTableModel):
@@ -28,7 +28,12 @@ class Samples(QAbstractTableModel):
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
         if role == Qt.DisplayRole:
-            return self.trace.headers[section] if orientation == Qt.Horizontal else str(section + 1)
+            if orientation == Qt.Vertical:
+                return str(section + 1)
+            key = self.trace.headers[section]
+            if key == "measured_v" and self.trace.origin:
+                return "合成参考 / V"
+            return key
 
     def data(self, index, role=Qt.DisplayRole):
         if index.isValid() and role in (Qt.DisplayRole, Qt.ToolTipRole):
@@ -36,61 +41,6 @@ class Samples(QAbstractTableModel):
             if role == Qt.DisplayRole and isinstance(value, float):
                 return f"{value:.9g}"
             return str(value)
-
-
-class Waveform(QWidget):
-    """Draw all samples within the preview limit. Inputs are left-held."""
-
-    trace: Trace | None = None
-
-    def paintEvent(self, event):
-        if self.trace is None:
-            return
-        points = self.trace.points
-        lines = [
-            ("输入", "#93bfff", [p.reading.input_v for p in points]),
-            ("模型", "#50ead0", [p.model_v for p in points]),
-        ]
-        if self.trace.rmse_v is not None:
-            lines.append(("实测", "#ffca77", [p.reading.measured_v for p in points]))
-
-        area = QRectF(self.rect()).adjusted(92, 35, -18, -30)
-        start, stop = points[0].reading.time_ns, points[-1].reading.time_ns
-        times = [(p.reading.time_ns - start) / (stop - start) for p in points]
-        low = min(min(values) for _, _, values in lines)
-        high = max(max(values) for _, _, values in lines)
-        scale = max(abs(high), abs(low)) or 1.0
-        span = high / scale - low / scale
-
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.Antialiasing)
-            painter.fillRect(self.rect(), QColor("#14334b"))
-            painter.setPen(QColor("#36536c"))
-            for tick in range(5):
-                y = area.top() + tick * area.height() / 4
-                painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
-            painter.setPen(QColor("#e0edf7"))
-            painter.drawText(8, 21, "电压 / V")
-            painter.drawText(8, 40, f"{high:.4g}")
-            painter.drawText(QPointF(8, area.bottom()), f"{low:.4g}")
-            painter.drawText(QPointF(area.left(), self.height() - 8), "0 s")
-            painter.drawText(QPointF(area.right() - 145, self.height() - 8),
-                             f"相对时间   {(stop - start) / 1e9:.6g} s")
-            for i, (title, color, values) in enumerate(lines):
-                painter.setPen(QPen(QColor(color), 2, Qt.DashLine if i == 2 else Qt.SolidLine))
-                painter.drawText(105 + 85 * i, 21, "━  " + title)
-                path = QPainterPath()
-                for j, (ratio, value) in enumerate(zip(times, values, strict=True)):
-                    x = area.left() + ratio * area.width()
-                    fraction = (high / scale - value / scale) / span if span else 0.5
-                    y = area.top() + fraction * area.height()
-                    if j == 0:
-                        path.moveTo(x, y)
-                    else:
-                        if i == 0:
-                            path.lineTo(x, path.currentPosition().y())
-                        path.lineTo(x, y)
-                painter.drawPath(path)
 
 
 class Preview(QDialog):
@@ -103,7 +53,8 @@ class Preview(QDialog):
         """)
         self.rows = rows
         self.source = source
-        self.setWindowTitle(f"RC 低通  ·  {source.name}")
+        category = "合成数据  ·  " if recording_origin(rows) else ""
+        self.setWindowTitle(f"RC 低通  ·  {category}{source.name}")
         self.resize(780, 570)
         layout = QVBoxLayout(self)
         parameters = QHBoxLayout()
@@ -124,7 +75,7 @@ class Preview(QDialog):
         self.timer.timeout.connect(self.check_fit)
         self.finished.connect(self.cancel_fit)
         fit_row = QHBoxLayout()
-        self.fit_button = QPushButton("从实测辨识 τ")
+        self.fit_button = QPushButton("从参考列辨识 τ")
         self.fit_button.setAutoDefault(False)
         self.fit_button.clicked.connect(self.start_fit)
         fit_row.addWidget(self.fit_button)
@@ -140,16 +91,16 @@ class Preview(QDialog):
         self.reset_fit()
         self.summary = QLabel()
         layout.addWidget(self.summary)
-        self.plot = Waveform()
-        self.plot.setMinimumHeight(160)
+        self.plot = Plot()
         layout.addWidget(self.plot, 1)
         self.table = QTableView()
+        self.plot.picked.connect(self.table.selectRow)
         self.table.setSelectionBehavior(QTableView.SelectRows)
         self.table.setSelectionMode(QTableView.SingleSelection)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.setAlternatingRowColors(True)
         layout.addWidget(self.table, 1)
-        layout.addWidget(QLabel("选中一行查看该时刻的工作台快照。导出包含全部采样点。"))
+        layout.addWidget(QLabel(self.plot.help + "导出包含全部采样点。"))
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.submit = buttons.button(QDialogButtonBox.Ok)
         self.submit.setText("打开工作台")
@@ -176,7 +127,7 @@ class Preview(QDialog):
             self.stop.set()
             self.timer.stop()
             self.worker = None
-            self.fit_button.setText("从实测辨识 τ")
+            self.fit_button.setText("从参考列辨识 τ")
             self.report.setText("已取消辨识。")
 
     def start_fit(self):
@@ -203,7 +154,7 @@ class Preview(QDialog):
         if self.worker is None or not self.worker.done():
             return
         self.timer.stop()
-        self.fit_button.setText("从实测辨识 τ")
+        self.fit_button.setText("从参考列辨识 τ")
         worker, self.worker = self.worker, None
         try:
             self.estimate = worker.result()
@@ -224,6 +175,8 @@ class Preview(QDialog):
         self.export.setEnabled(False)
         self.submit.setEnabled(False)
         self.table.setEnabled(False)
+        self.table.setModel(None)
+        self.model = self.trace = None
         self.plot.hide()
 
     def selected_index(self) -> int:
@@ -243,21 +196,30 @@ class Preview(QDialog):
             return
         self.model = Samples(self.trace)
         self.table.setModel(self.model)
+        self.table.selectionModel().currentRowChanged.connect(self.mark)
         self.table.setEnabled(True)
         self.table.selectRow(len(self.rows) - 1)
         self.table.scrollToBottom()
-        text = f"{len(self.rows)} 点  ·  零阶保持"
+        source = "合成输入" if self.trace.origin else "输入"
+        reference = "合成参考" if self.trace.origin else "实测"
+        text = f"{len(self.rows):,} 点  ·  零阶保持"
+        if self.trace.origin:
+            text += "  ·  合成数据"
         if self.trace.rmse_v is not None:
-            text += f"  ·  偏差 = 模型 − 实测  ·  RMSE {self.trace.rmse_v:.6g} V"
-        if len(self.rows) <= 5000:
-            self.plot.trace = self.trace
-            self.plot.show()
-            self.plot.update()
-        else:
-            text += "  ·  超过 5000 点，仅显示表格"
+            text += f"  ·  偏差 = 模型 − {reference}  ·  RMSE {self.trace.rmse_v:.6g} V"
+        series = [("模型", [point.model_v for point in self.trace.points])]
+        if self.trace.rmse_v is not None:
+            series.append((reference, [row.measured_v for row in self.rows]))
+        series.append((source, [row.input_v for row in self.rows]))
+        self.plot.bind("rc", tuple(row.time_ns for row in self.rows), series, "V",
+                       held=len(series) - 1, reset=True)
+        self.plot.show()
         self.summary.setText(text)
         self.export.setEnabled(True)
         self.submit.setEnabled(True)
+
+    def mark(self, index):
+        self.plot.locate(index.row())
 
     def save(self):
         output = self.source.with_name(self.source.stem + "-rc.csv")

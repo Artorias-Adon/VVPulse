@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from . import sdk
 from .brand import icon, logo
 from .core import Project, ProjectError, Runtime
-from .diagram import Canvas, Diagram
+from .diagram import Canvas, Diagram, SOURCE_TAGS
 from .permissions import ACCESS, AccessSession
 
 MODES = {"offline": "离线", "live": "实时", "replay": "回放", "simulation": "仿真"}
@@ -105,7 +105,7 @@ def _fields(sample):
         return "—", "未采样", ""
     value = sample.value
     text = str(value) if isinstance(value, bool) else f"{value:.8g}"
-    return text, sample.quality, _stamp(sample.timestamp_ns)
+    return text, SOURCE_TAGS.get(sample.quality, sample.quality), _stamp(sample.timestamp_ns)
 
 
 class SignalList(QAbstractListModel):
@@ -124,9 +124,20 @@ class SignalList(QAbstractListModel):
         self.endResetModel()
 
     def refresh(self, changes):
-        for key in changes & self.indices.keys():
-            index = self.index(self.indices[key])
-            self.dataChanged.emit(index, index)
+        visible = changes & self.indices.keys()
+        if not visible:
+            return
+        if len(visible) == len(self.rows):
+            self.dataChanged.emit(self.index(0), self.index(len(self.rows) - 1))
+            return
+        rows = iter(sorted(map(self.indices.__getitem__, visible)))
+        first = last = next(rows)
+        for row in rows:
+            if row != last + 1:
+                self.dataChanged.emit(self.index(first), self.index(last))
+                first = row
+            last = row
+        self.dataChanged.emit(self.index(first), self.index(last))
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
@@ -143,6 +154,8 @@ class SignalList(QAbstractListModel):
             if role == Qt.ToolTipRole:
                 if sample:
                     value, when = str(sample.value), f"{when} ({sample.timestamp_ns} ns)"
+                    if sample.quality in SOURCE_TAGS:
+                        quality = f"{quality} ({sample.quality})"
                 return escape(f"{signal.name} · {signal.id}\n{value} {signal.unit}\n{quality}  {when}")
             return f"{signal.name}  {value} {signal.unit}  {quality}  {when}"
         return None
@@ -169,7 +182,12 @@ class _SignalDelegate(QStyledItemDelegate):
                              QFontMetrics(font).elidedText(text, Qt.ElideRight, w))
 
         draw(signal.name, 2, 7, width - 96, 14, "#213f5c", True)
-        ink = "#677f93" if sample is None else "#008074" if quality == "good" else "#a75b00"
+        if sample is None:
+            ink = "#677f93"
+        elif sample.quality in SOURCE_TAGS:
+            ink = "#336487"
+        else:
+            ink = "#008074" if quality == "good" else "#a75b00"
         draw(quality, width - 90, 7, 90, 13, ink, align=Qt.AlignRight)
         draw(f"{value} {signal.unit}", 2, 39, width - 159, 16, "#163b57", True)
         draw(stamp, width - 155, 39, 155, 12, "#5a7288", align=Qt.AlignRight)
@@ -583,6 +601,7 @@ class MainWindow(QMainWindow):
         if self.runtime is None:
             raise ProjectError("请先打开工程")
         changed = self.runtime.apply(samples)
+        self.diagram.refresh(changed)
         self.model.refresh(changed)
         return changed
 

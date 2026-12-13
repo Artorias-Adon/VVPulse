@@ -125,7 +125,13 @@ class _Form(QDialog):
         form.setSpacing(10)
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         for key, name, value in fields:
-            if isinstance(value, tuple):
+            if key == "kind":
+                field = QComboBox()
+                field.setEditable(True)
+                field.addItems(["device", "交流", "直流", "变换器", "电网", "采集"])
+                field.setEditText(value)
+                field.setToolTip("可选常用设备类型，也可填写自定义类型")
+            elif isinstance(value, tuple):
                 field = QComboBox()
                 field.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
                 _populate(field, *value)
@@ -154,7 +160,8 @@ class _Form(QDialog):
             first.selectAll()
 
     def accept(self):
-        values = {key: field.currentData() if isinstance(field, QComboBox) else field.text()
+        values = {key: field.currentText() if key == "kind" else
+                  field.currentData() if isinstance(field, QComboBox) else field.text()
                   for key, field in self.fields.items()}
         try:
             self.commit(**values)
@@ -289,6 +296,10 @@ class Editor(QDialog):
                 buttons.addWidget(action)
             self.actions.append(actions)
             stack.addLayout(buttons)
+            if tab == 0:
+                self.primary = _button("设为主读数", self._set_primary)
+                self.primary.setToolTip("将选中的信号排到这台设备的首位，显示在工作台卡片上")
+                stack.addWidget(self.primary)
             self.tabs.addTab(panel, text)
         layout.addWidget(self.tabs, 1)
         return rail
@@ -353,7 +364,8 @@ class Editor(QDialog):
                 if tab == 0:
                     if row.node != self.key:
                         continue
-                    text = f"{row.name}   {row.unit}\n{row.id}"
+                    prefix = "主读数  ·  " if not items.count() else ""
+                    text = f"{prefix}{row.name}   {row.unit}\n{row.id}"
                 else:
                     if self.key not in (row.source, row.target):
                         continue
@@ -372,6 +384,13 @@ class Editor(QDialog):
             add.setEnabled(self.key is not None)
             edit.setEnabled(items.currentItem() is not None)
             delete.setEnabled(items.currentItem() is not None)
+        self.primary.setEnabled(self.rows[0].currentRow() > 0)
+
+    def _set_primary(self):
+        if self.rows[0].currentRow() > 0:
+            self.design.set_primary(self.rows[0].currentItem().data(Qt.UserRole))
+            self._populate_rows()
+            self._state()
 
     def _move(self, key, x, y):
         self.design.move(key, x, y)

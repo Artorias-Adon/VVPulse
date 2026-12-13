@@ -64,6 +64,10 @@ class ExportTests(unittest.TestCase):
         recording = read_recording(project, rows)
         self.assertEqual(recording.times, tuple(ms * 1_000_000 for ms in range(81)))
         self.assertEqual(recording.frame(10), source.snapshot())
+        self.assertEqual(
+            {sample.quality for channel in recording.samples.values() for sample in channel},
+            {"simulation_synthetic"},
+        )
         self.assertEqual(recording.frame(80)["elapsed_ms"].value, 80)
         self.assertEqual(sum(map(len, recording.samples.values())), 81 * len(project.signals))
 

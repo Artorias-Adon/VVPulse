@@ -96,6 +96,20 @@ class Design:
         rows = self.project.signals
         self._change(signals=(*rows, value) if index is None else _update(rows, index, value))
 
+    def set_primary(self, index: int):
+        """Move a signal to the front while preserving other devices' slots."""
+        rows = list(self.project.signals)
+        if not 0 <= index < len(rows):
+            raise ProjectError("请选择一个信号")
+        chosen = rows[index]
+        slot = index
+        for i in range(index - 1, -1, -1):
+            if rows[i].node == chosen.node:
+                rows[slot] = rows[i]
+                slot = i
+        rows[slot] = chosen
+        self._change(signals=tuple(rows))
+
     def set_link(self, index: int | None, value: Link | None):
         rows = self.project.links
         self._change(links=(*rows, value) if index is None else _update(rows, index, value))

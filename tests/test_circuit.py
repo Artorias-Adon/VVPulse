@@ -157,7 +157,132 @@ class TransientTests(unittest.TestCase):
         self.assertEqual(calls[-1], (301, 301))
 
 
+def switched(kind="C", initial=0.0):
+    return network(["a", "b"], [
+        element("source", "V", "a", "g", value=1),
+        element("switch", "S", "a", "b", channel="gate", ron=1, roff=100),
+        element("storage", kind, "b", "g", value=1, initial=initial),
+    ], [voltage("v", "b"), current("i", "switch")])
+
+
+class SwitchingTests(unittest.TestCase):
+    def test_initial_and_right_limit_capacitor(self):
+        model = c.compile_circuit(switched())
+        self.assertEqual(model.gates, ("gate",))
+        self.assertEqual(model.channels, ("gate",))
+        times = [7, SECOND + 7, 2 * SECOND + 7]
+        first = c.simulate(model, times, {"gate": [True, 0.0, 1]})
+        held = c.simulate(model, times, {"gate": [1, 1, 1]})
+        self.assertEqual(first.values["v"][1], held.values["v"][1])
+        self.assertAlmostEqual(first.values["v"][2], 51 / 101)
+        self.assertAlmostEqual(first.values["i"][0], 1)
+        self.assertAlmostEqual(first.values["i"][1], 0.005)
+        self.assertAlmostEqual(first.values["i"][2], 50 / 101)
+        self.assertEqual(first.times_ns, tuple(times))
+
+    def test_inductor_current_is_continuous_at_edge(self):
+        model = c.compile_circuit(switched("L", initial=0.2))
+        result = c.simulate(model, [0, SECOND, 2 * SECOND], {"gate": [1, 0, 1]})
+        self.assertAlmostEqual(result.values["i"][0], 0.2)
+        self.assertAlmostEqual(result.values["v"][0], 0.8)
+        self.assertAlmostEqual(result.values["i"][1], 0.6)
+        self.assertAlmostEqual(result.values["v"][1], -59)
+        self.assertAlmostEqual(result.values["i"][2], 1.6 / 101)
+
+    def test_bidirectional_gates_and_simultaneous_changes(self):
+        obj = switched()
+        obj["elements"][0] = element("source", "V", "a", "g", channel="drive")
+        obj["elements"][2] = element("lower", "S", "b", "g", channel="bottom", ron=1, roff=100)
+        device = c.compile_circuit(obj)
+        self.assertEqual(device.gates, ("gate", "bottom"))
+        result = c.simulate(device, [0, 1, 2, 3], {
+            "gate": [0, 1, 1, 0], "bottom": [1, 0, 1, 0], "drive": [101, -101, 2, -2],
+        })
+        for value, expected in zip(result.values["i"], [1, -1, 1, -0.01]):
+            self.assertAlmostEqual(value, expected)
+        for value, expected in zip(result.values["v"], [1, -100, 1, -1]):
+            self.assertAlmostEqual(value, expected)
+        obj["elements"][2]["channel"] = "gate"
+        shared = c.compile_circuit(obj)
+        self.assertEqual(shared.gates, ("gate",))
+        result = c.simulate(shared, [0, 1], {"drive": [2, 2], "gate": [0, 1]})
+        self.assertAlmostEqual(result.values["v"][0], 1)
+        self.assertAlmostEqual(result.values["i"][1], 1)
+
+    def test_substep_convergence_and_fractional_nanoseconds(self):
+        model = c.compile_circuit(switched())
+        errors = []
+        for steps in (4, 8, 16, 32, 64):
+            data = c.simulate(model, [0, SECOND, 3 * SECOND], {"gate": [1, 0, 1]}, substeps=steps)
+            self.assertEqual(len(data.values["v"]), 3)
+            errors.append(abs(data.values["v"][-1] - (1 - math.exp(-1.02))))
+        for coarse, fine in zip(errors, errors[1:]):
+            self.assertGreater(coarse / fine, 1.8)
+        obj = switched()
+        obj["elements"][2]["value"] = 1e-9
+        one = c.simulate(c.compile_circuit(obj), [0, 1], {"gate": [1, 1]}, substeps=4)
+        self.assertAlmostEqual(one.values["v"][-1], 1 - 1.25 ** -4)
+
+    def test_factorization_count_depends_on_states_not_point_count(self):
+        model = c.compile_circuit(switched())
+        plan = c._plan(model)
+        with patch.object(plan, "factor", wraps=plan.factor) as factor:
+            c.simulate(model, range(2048), {"gate": [0, 1] * 1024}, substeps=4)
+            # Two integration matrices and one on-state instantaneous matrix.
+            self.assertEqual(factor.call_count, 3)
+
+    def test_resistance_range_and_invalid_gate_inputs(self):
+        for changes in ({"ron": 0}, {"ron": False}, {"ron": math.nan}, {"roff": math.inf},
+                        {"roff": 1}, {"roff": 0.1}, {"roff": 1e12 + 1},
+                        {"value": 2}, {"initial": 1}, {"channel": "time_s"}):
+            obj = switched()
+            obj["elements"][1].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                c.compile_circuit(obj)
+        obj = switched()
+        obj["elements"][0] = element("source", "V", "a", "g", channel="gate")
+        with self.assertRaises(ValueError):
+            c.compile_circuit(obj)
+        obj = switched()
+        obj["elements"][1]["roff"] = 1e12
+        model = c.compile_circuit(obj)
+        self.assertAlmostEqual(c.simulate(model, [0, 1], {"gate": [False, True]}).values["i"][0],
+                               1e-12, delta=1e-24)
+        for bad in (None, -1, 0.5, 2, "1", "true", math.inf, math.nan):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                c.simulate(model, [0, 1], {"gate": [1, bad]})
+
+    def test_substep_bounds_and_cancellation(self):
+        model = c.compile_circuit(switched())
+        for bad in (0, -1, True, 1.0, 65):
+            with self.assertRaises(ValueError):
+                c.simulate(model, [0, 1], {"gate": [1, 1]}, substeps=bad)
+        n = c.MAX_STEPS // 64 + 2
+        with self.assertRaisesRegex(ValueError, "积分步数"):
+            c.simulate(model, range(n), {"gate": [1] * n}, substeps=64)
+        event = Event()
+        with patch.object(event, "is_set", side_effect=[False] * 6 + [True]):
+            with self.assertRaises(CancelledError):
+                c.simulate(model, [0, 1], {"gate": [1, 0]}, substeps=64, cancel=event)
+
+
 class ValidationTests(unittest.TestCase):
+    def test_drive_channels_have_one_unit(self):
+        for kind in ("V", "I"):
+            obj = network(["a", "b"], [
+                element("first", kind, "a", "g", channel="drive"),
+                element("second", kind, "b", "g", channel="drive"),
+                element("r1", "R", "a", "g", value=1),
+                element("r2", "R", "b", "g", value=1),
+            ], [voltage("diff", "a", "b")])
+            circuit = c.compile_circuit(obj)
+            self.assertEqual(circuit.channels, ("drive",))
+            result = c.simulate(circuit, [0, 1], {"drive": [1, 2]})
+            self.assertEqual(result.values["diff"], (0, 0))
+            obj["elements"][1]["kind"] = "I" if kind == "V" else "V"
+            with self.assertRaisesRegex(ValueError, "电压源与电流源"):
+                c.compile_circuit(obj)
+
     def test_load_json_and_limits(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "circuit.json"

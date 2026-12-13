@@ -35,7 +35,7 @@ def _search(training: list[Reading], initial_v: float, cancel: Event | None) -> 
     if all(u == initial_v for _, u, _ in intervals):
         raise ValueError("训练段没有激励，请加入与初始输出不同的输入")
     if all(row.measured_v == training[0].measured_v for row in training):
-        raise ValueError("训练段实测输出没有变化，无法辨识")
+        raise ValueError("训练段参考输出没有变化，无法辨识")
 
     def loss(log_tau: float) -> float:
         if cancel is not None and cancel.is_set():
@@ -87,7 +87,7 @@ def fit(rows: list[Reading], initial_v: float, *, cancel: Event | None = None) -
                 or not isfinite(row.input_v)):
             raise ValueError("需要严格递增的非负纳秒时间和有限输入电压")
         if row.measured_v is None or not isfinite(row.measured_v):
-            raise ValueError("参数辨识需要完整的实测输出列 measured_v")
+            raise ValueError("参数辨识需要完整的参考输出列 measured_v")
         previous_ns = row.time_ns
 
     split = len(rows) * 7 // 10

@@ -73,6 +73,20 @@ class CircuitIOTests(unittest.TestCase):
         self.assertEqual(runtime.latest("value:src").value, 4)
         self.assertAlmostEqual(runtime.latest("error:v").value, -0.2)
 
+    def test_analytic_reference_survives_circuit_export_and_rc_import(self):
+        from vvpulse_simulation.model import read_csv
+        self.path.write_text(
+            "time_s,input_v,measured_v,origin\n0,1,0,synthetic_analytic\n"
+            "1,3,1.5,synthetic_analytic\n", encoding="utf-8",
+        )
+        result = analyze(self.circuit, self.path)
+        result.export(self.output)
+        self.assertEqual(read_record(self.circuit, self.output), result.record)
+        self.assertEqual({row.origin for row in read_csv(self.output)}, {"synthetic_analytic"})
+        runtime = result.runtime_at(1)
+        self.assertEqual(runtime.latest("measured:v").quality, "simulation_synthetic")
+        self.assertIn("合成数据", runtime.project.name)
+
     def test_static_sources_only_need_a_clock(self):
         data = divider()
         source = data["elements"][0]
@@ -140,7 +154,7 @@ class CircuitIOTests(unittest.TestCase):
     def test_interactive_probe_switch_export_and_cancel(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication, QFileDialog
-        from vvpulse_simulation.circuit_ui import Preview
+        from vvpulse_simulation.circuit_ui import Preview, RunConfig
 
         app = QApplication.instance() or QApplication([])
 
@@ -160,10 +174,21 @@ class CircuitIOTests(unittest.TestCase):
             dialog.poll()
             self.assertTrue(dialog.open_frame.isEnabled())
             self.assertTrue(self.output.is_file())
+            with patch("vvpulse_simulation.binding_ui.map_to_project", return_value=None) as choose:
+                dialog.map_button.click()
+                choose.assert_called_once_with(dialog, dialog.analysis, 0)
+            self.assertIsNone(dialog.mapped)
+            self.assertEqual(dialog.table.currentIndex().row(), 0)
             return 1
 
         choices = [(str(self.model), ""), (str(self.path), ""), (str(self.model), ""), ("", "")]
+        def pick_csv(dialog):
+            dialog.accept()
+            return dialog.result()
+
         with patch.object(QFileDialog, "getOpenFileName", side_effect=choices), \
+                patch("vvpulse_simulation.run_config.choose_action", return_value=1), \
+                patch.object(RunConfig, "exec", pick_csv), \
                 patch.object(Preview, "exec", open_dialog):
             runtime = provider.open(None)
             self.assertEqual(runtime.project.nodes[0].id, "element:a")
@@ -177,7 +202,7 @@ class CircuitIOTests(unittest.TestCase):
         app.processEvents()
 
     def test_hundred_thousand_samples_keep_extrema_and_original_order(self):
-        from vvpulse_simulation.circuit_ui import visible_indices
+        from vvpulse_simulation.waveform import visible_indices
         times = [1_700_000_000_000_000_000 + i for i in range(100_000)]
         values = [1.0] * len(times)
         values[4203], values[4210] = 10.0, -8.0

@@ -7,6 +7,17 @@ from math import expm1, hypot, isfinite, sqrt
 from pathlib import Path
 
 MAX_ROWS = 100_000
+SYNTHETIC_ORIGINS = ("synthetic", "synthetic_analytic")
+
+
+def synthetic_marker(*values: str) -> str:
+    """Only propagate recognized labels, never arbitrary CSV text."""
+    labels = {value.strip().lower() for value in values}
+    return next((s for s in reversed(SYNTHETIC_ORIGINS) if s in labels), "")
+
+
+def recording_origin(rows) -> str:
+    return synthetic_marker(*{row.origin for row in rows if row.origin in SYNTHETIC_ORIGINS})
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,6 +25,7 @@ class Reading:
     time_ns: int
     input_v: float
     measured_v: float | None = None
+    origin: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +47,7 @@ class Trace:
     tau_s: float
     points: tuple[Point, ...]
     rmse_v: float | None
+    origin: str = ""
 
     @property
     def headers(self) -> tuple[str, ...]:
@@ -45,9 +58,11 @@ class Trace:
         # Never replace the input recording or any previously saved trace.
         with path.open("x", encoding="utf-8", newline="") as stream:
             writer = csv.writer(stream)
-            writer.writerow((*self.headers, "tau_s", "initial_v"))
+            labels = ("origin", "solver:origin") if self.origin else ()
+            markers = (self.origin, self.origin) if self.origin else ()
+            writer.writerow((*self.headers, "tau_s", "initial_v", *labels))
             for point in self.points:
-                writer.writerow((*point.columns(), self.tau_s, self.points[0].model_v))
+                writer.writerow((*point.columns(), self.tau_s, self.points[0].model_v, *markers))
 
 
 def _timestamp(text: str) -> int:
@@ -78,7 +93,7 @@ def read_csv(path: Path) -> list[Reading]:
         try:
             headers = [field.strip() for field in next(reader, [])]
             if not {"time_s", "input_v"}.issubset(headers):
-                raise ValueError("必须包含 time_s、input_v 两列，实测输出列为 measured_v")
+                raise ValueError("必须包含 time_s、input_v 两列，参考输出列为 measured_v")
             if len(headers) != len(set(headers)) or "" in headers:
                 raise ValueError("列名不能重复或留空")
             for row in reader:
@@ -95,6 +110,7 @@ def read_csv(path: Path) -> list[Reading]:
                 rows.append(Reading(
                     ns, _voltage(fields["input_v"], "input_v"),
                     _voltage(fields["measured_v"], "measured_v") if "measured_v" in fields else None,
+                    synthetic_marker(fields.get("origin", ""), fields.get("solver:origin", "")),
                 ))
         except (csv.Error, ValueError) as exc:
             raise ValueError(f"CSV 第 {reader.line_num} 行，{exc}") from exc
@@ -123,7 +139,7 @@ def simulate(rows: list[Reading], tau_s: float, initial_v: float = 0.0) -> Trace
     for row in rows:
         if (type(row.time_ns) is not int or row.time_ns < 0
                 or not isfinite(row.input_v) or (row.measured_v is not None) != compared):
-            raise ValueError("无效时间、电压或缺失的实测输出")
+            raise ValueError("无效时间、电压或缺失的参考输出")
         if previous is not None:
             dt = (row.time_ns - previous.time_ns) / 1e9
             if dt <= 0:
@@ -139,4 +155,4 @@ def simulate(rows: list[Reading], tau_s: float, initial_v: float = 0.0) -> Trace
             rms = hypot(rms, error / sqrt(len(rows)))
         points.append(Point(row, state, error))
         previous = row
-    return Trace(tau_s, tuple(points), rms if compared else None)
+    return Trace(tau_s, tuple(points), rms if compared else None, recording_origin(rows))

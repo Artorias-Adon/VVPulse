@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .identification import fit
-from .model import read_csv
+from .model import read_csv, recording_origin
 from .vvphmi import ConversionError, convert
 
 
@@ -24,6 +24,7 @@ def main(argv=None) -> int:
     circuit = commands.add_parser("circuit", allow_abbrev=False)
     circuit.add_argument("model", type=Path, help="Circuit JSON")
     circuit.add_argument("record", type=Path, help="Local drive and measurement CSV")
+    circuit.add_argument("--substeps", type=int, help="Integration steps per sample interval (1–64)")
     circuit.add_argument("--output", type=Path, help="New trace CSV, never overwritten")
     for command in (identify, legacy, circuit):
         command.add_argument("--json", action="store_true", help="Print one JSON object")
@@ -35,7 +36,7 @@ def main(argv=None) -> int:
         try:
             if args.output is not None and args.output.suffix.lower() != ".csv":
                 raise ValueError("导出目标应为新的 CSV 文件")
-            analysis = analyze(load_circuit(args.model), args.record)
+            analysis = analyze(load_circuit(args.model), args.record, substeps=args.substeps)
             if args.output is not None:
                 analysis.export(args.output)
         except (OSError, ValueError) as exc:
@@ -65,12 +66,15 @@ def main(argv=None) -> int:
     try:
         if not args.csv.is_file():
             raise ValueError("请选择本地 CSV 文件")
-        result = fit(read_csv(args.csv), float(args.initial_v))
+        rows = read_csv(args.csv)
+        result = fit(rows, float(args.initial_v))
     except (OSError, ValueError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}) if args.json else str(exc))
         return 1
-    print(json.dumps({"ok": True, **asdict(result)}, allow_nan=False)
-          if args.json else result.summary())
+    origin = recording_origin(rows)
+    label = {"origin": origin} if origin else {}
+    print(json.dumps({"ok": True, **label, **asdict(result)}, allow_nan=False)
+          if args.json else ("合成参考  ·  " if origin else "") + result.summary())
     return 0
 
 

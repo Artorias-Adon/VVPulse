@@ -130,6 +130,92 @@ class StudioTests(unittest.TestCase):
         with self.assertRaises(ProjectError):
             window.select_node("b")
 
+    def test_card_primary_only_updates_for_changed_signals(self):
+        base = project()
+        runtime = Runtime(Project(base.name, base.nodes + (Node("c", "空", 150, 180),), base.links,
+                                  base.signals + (Signal("z", "a", "电流", "A"),)))
+        runtime.apply([Sample("x", 24, 0)])
+        window = self.show(runtime)
+        a, b, c = window.diagram.cards.values()
+        self.assertEqual(a.primary.id, "x")
+        self.assertEqual(a.reading, "24 V")
+        self.assertIn("未采样", b.reading)
+        self.assertIn("暂无信号", c.reading)
+        with patch.object(a, "update") as first, patch.object(b, "update") as second:
+            window.apply_samples([Sample("z", 7, 2)])
+            first.assert_not_called()
+            second.assert_not_called()
+            window.apply_samples([Sample("y", 50, 3, "stale")])
+            first.assert_not_called()
+            second.assert_called_once()
+            self.assertTrue(b.warning)
+            self.assertIn("stale", b.toolTip())
+            window.apply_samples([Sample("y", 50, 4)])
+            self.assertFalse(b.warning)
+            self.assertEqual(b.reading, "50 Hz")
+            self.assertEqual(second.call_count, 2)
+            window.apply_samples([Sample("y", 50, 5)])
+            self.assertEqual(second.call_count, 2)
+
+    def test_simulation_source_tags_are_not_quality_alarms(self):
+        window = self.show(Runtime(project()))
+        window.select_node("a")
+        card = window.diagram.cards["a"]
+        for t, (source, label) in enumerate((("simulation_synthetic", "合成"), ("simulation", "仿真"))):
+            window.apply_samples([Sample("x", 1, t, source)])
+            self.assertFalse(card.warning)
+            self.assertEqual(card.tag, label)
+            self.assertIn(source, card.toolTip())
+            self.assertIn(label, window.model.index(0).data())
+            self.assertIn(source, window.model.index(0).data(Qt.ToolTipRole))
+        window.apply_samples([Sample("x", 1, 3, "bad")])
+        self.assertTrue(card.warning)
+        self.assertEqual(card.tag, "")
+
+    def test_background_tiles_match_native_pixels_and_stay_anchored(self):
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QPainter, QPixmap
+        from vvpulse.diagram import _dots, _draw_dots
+        diagram = self.show(Runtime(project())).diagram
+        rect = QRect(0, 0, 396, 308)
+        for ratio in (1., 1.25, 1.5, 1.75, 2.):
+            expected = QPixmap(rect.size() * ratio)
+            actual = QPixmap(expected.size())
+            for pix in (expected, actual):
+                pix.setDevicePixelRatio(ratio)
+            with QPainter(expected) as p:
+                p.setRenderHint(QPainter.Antialiasing)
+                _draw_dots(p, rect)
+            with QPainter(actual) as p:
+                p.setRenderHint(QPainter.Antialiasing)
+                _dots(diagram, p, rect)
+            self.assertEqual(actual.toImage(), expected.toImage())
+
+        def draw(scale):
+            image = QPixmap(diagram.viewport().size())
+            with QPainter(image) as p:
+                p.translate(17 * scale, 9 * scale)
+                p.scale(scale, scale)
+                diagram.drawBackground(p, diagram.sceneRect())
+            return image.toImage()
+
+        self.assertEqual(draw(1), draw(1.5))
+
+    def test_dense_and_sparse_updates_are_coalesced(self):
+        base = project()
+        signals = tuple(Signal(f"s{i}", "a", f"测量{i}") for i in range(500))
+        window = self.show(Runtime(Project(base.name, base.nodes, base.links,
+                                           signals + (Signal("other", "b", "其他"),))))
+        window.select_node("a")
+        changes = QSignalSpy(window.model.dataChanged)
+        window.apply_samples(Sample(sig.id, 10, 1) for sig in signals)
+        self.assertEqual(changes.count(), 1)
+        self.assertEqual([v.row() for v in changes.at(0)[:2]], [0, 499])
+        window.apply_samples(Sample(s, 12, 2) for s in ("s12", "s10", "other", "s11", "s32", "s0"))
+        self.assertEqual(changes.count(), 4)
+        self.assertEqual([[v.row() for v in changes.at(i)[:2]] for i in range(1, 4)],
+                         [[0, 0], [10, 12], [32, 32]])
+
     def test_provider_requires_confirmation_and_preserves_runtime_on_failure(self):
         provider = Mock(id="check", title="插件测试")
         provider.open.return_value = None

@@ -70,6 +70,25 @@ class PluginTests(LocalFiles):
         self.assertAlmostEqual(runtime.latest("model_v").value, final)
         self.assertEqual(runtime.latest("input_v").value, 5)
 
+    def test_rc_synthetic_reference_is_preserved_in_export_and_workspace(self):
+        for column, marker in (("origin", "synthetic"), ("solver:origin", "synthetic_analytic")):
+            with self.subTest(column=column):
+                self.path.write_text(
+                    f"time_s,input_v,measured_v,{column}\n0,3,0,{marker}\n1,3,1,{marker}\n",
+                    encoding="utf-8",
+                )
+                trace = simulate(read_csv(self.path), 1)
+                output = self.path.with_name(marker + ".csv")
+                trace.export(output)
+                self.assertEqual(trace.origin, marker)
+                self.assertEqual(simulate(read_csv(output), 1), trace)
+                with output.open(encoding="utf-8", newline="") as stream:
+                    for row in csv.DictReader(stream):
+                        self.assertEqual((row["origin"], row["solver:origin"]), (marker, marker))
+                runtime = simulation.runtime_at(trace)
+                self.assertIn("合成参考", {n.name for n in runtime.project.nodes})
+                self.assertEqual(runtime.latest("measured_v").quality, "simulation_synthetic")
+
     def test_exact_time_error_direction_rmse_and_export(self):
         self.path.write_text(
             "time_s,input_v,measured_v\n1700000000,1,3\n1700000000.000000001,4,0\n",
@@ -92,6 +111,8 @@ class PluginTests(LocalFiles):
         self.assertEqual(rows[1]["time_s"], "1700000000.000000001")
         self.assertEqual(float(rows[1]["error_v"]), 1)
         self.assertEqual(float(rows[0]["tau_s"]), 1)
+        self.assertNotIn("origin", rows[0])
+        self.assertEqual(runtime.latest("measured_v").quality, "good")
 
     def test_bad_measurements(self):
         for invalid in (
@@ -130,7 +151,8 @@ class PreviewTests(LocalFiles):
 
     def test_cancel_and_confirm(self):
         from PySide6.QtWidgets import QDialog, QFileDialog
-        with patch.object(QFileDialog, "getOpenFileName", return_value=("", "")):
+        with patch.object(QDialog, "exec", return_value=1), \
+                patch.object(QFileDialog, "getOpenFileName", return_value=("", "")):
             self.assertIsNone(simulation.provider.open(None))
         with patch.object(QDialog, "exec", return_value=0):
             self.assertIsNone(teaching.provider.open(None))
@@ -147,14 +169,22 @@ class PreviewTests(LocalFiles):
         dialog = Preview(None, self.path, read_csv(self.path))
         self.addCleanup(dialog.deleteLater)
         self.assertEqual(dialog.selected_index(), 80)
+        self.assertIn("合成参考", dialog.summary.text())
+        self.assertNotIn("实测", dialog.summary.text())
+        self.assertEqual(dialog.plot.series[1][0], "合成参考")
+        dialog.plot.second = 42
         self.assertFalse(dialog.plot.grab().isNull())
         dialog.tau.setText("0")
         self.assertFalse(dialog.submit.isEnabled())
+        self.assertIsNone(dialog.table.model())
+        self.assertIsNone(dialog.trace)
+        self.assertTrue(dialog.plot.isHidden())
         dialog.calculate()
         self.assertFalse(dialog.export.isEnabled())
         dialog.tau.setText("2e-2")
         dialog.calculate()
         self.assertTrue(dialog.submit.isEnabled())
+        self.assertIsNone(dialog.plot.second)
         dialog.table.selectRow(12)
         self.assertEqual(dialog.selected_index(), 12)
         self.assertEqual(dialog.trace.tau_s, 0.02)

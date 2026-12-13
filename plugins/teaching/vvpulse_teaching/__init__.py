@@ -2,10 +2,13 @@
 
 import csv
 import json
-from math import exp, sin
+from math import cos, exp, sin, sqrt
+import os
 from pathlib import Path
 
 from vvpulse.core import Link, Node, Project, Runtime, Sample, Signal
+
+_QUALITY = "simulation_synthetic"
 
 
 def _pulse(ms: int) -> tuple[float, float]:
@@ -26,7 +29,7 @@ def export_synthetic(path: Path) -> None:
 
 def _values(ms):
     drive, output = _pulse(ms)
-    return (drive, 30, True, 10, output, output, 1000, ms)
+    return (drive, 30, True, output, 10, output, 1000, ms)
 
 
 def bench() -> Runtime:
@@ -49,8 +52,8 @@ def bench() -> Runtime:
             Signal("input_v", "source", "脉冲电压", "V"),
             Signal("width_ms", "source", "脉宽", "ms"),
             Signal("triggered", "trigger", "已触发"),
-            Signal("tau_ms", "filter", "时间常数", "ms"),
             Signal("output_v", "filter", "滤波输出", "V"),
+            Signal("tau_ms", "filter", "时间常数", "ms"),
             Signal("channel_v", "scope", "通道 1", "V"),
             Signal("rate_hz", "logger", "采样率", "Hz"),
             Signal("elapsed_ms", "logger", "已记录时长", "ms"),
@@ -58,7 +61,7 @@ def bench() -> Runtime:
     )
     runtime = Runtime(project, mode="simulation")
     runtime.apply(
-        Sample(signal.id, value, 10_000_000)
+        Sample(signal.id, value, 10_000_000, _QUALITY)
         for signal, value in zip(project.signals, _values(10), strict=True)
     )
     return runtime
@@ -81,7 +84,7 @@ def export_recording(path: Path) -> None:
         writer.writerow(("time_ns", "signal", "value", "quality"))
         for ms in range(81):
             for signal, value in zip(signals, _values(ms), strict=True):
-                writer.writerow((ms * 1_000_000, signal.id, value, "good"))
+                writer.writerow((ms * 1_000_000, signal.id, value, _QUALITY))
 
 
 def export_circuit(path: Path) -> None:
@@ -117,6 +120,85 @@ def export_inputs(path: Path) -> None:
     _save_json(path, {"input_v": drive, "output_v": output, "resistance_ohm": 1000})
 
 
+_SUPPLY, _RON, _ROFF = 24.0, 0.05, 100_000.0
+_L, _C, _LOAD = 1e-3, 100e-6, 2.4
+
+
+def _buck_model():
+    return {
+        "schema": "vvpulse.circuit/1", "name": "同步降压 · 合成解析参考", "ground": "gnd",
+        "nodes": ["gnd", "vin", "sw", "out"],
+        "elements": [
+            {"id": "Vin", "kind": "V", "p": "vin", "n": "gnd", "value": _SUPPLY},
+            {"id": "High", "kind": "S", "p": "vin", "n": "sw",
+             "channel": "gate_high", "ron": _RON, "roff": _ROFF},
+            {"id": "Low", "kind": "S", "p": "sw", "n": "gnd",
+             "channel": "gate_low", "ron": _RON, "roff": _ROFF},
+            {"id": "L", "kind": "L", "p": "sw", "n": "out", "value": _L, "initial": 0},
+            {"id": "C", "kind": "C", "p": "out", "n": "gnd", "value": _C, "initial": 0},
+            {"id": "R", "kind": "R", "p": "out", "n": "gnd", "value": _LOAD},
+        ],
+        "probes": [
+            {"id": "v", "kind": "voltage", "p": "out", "n": "gnd"},
+            {"id": "i", "kind": "current", "element": "L"},
+            {"id": "sw_v", "kind": "voltage", "p": "sw", "n": "gnd"},
+        ],
+    }
+
+
+def _buck_rows():
+    """Analytic transition for this fixed underdamped network, independent of Simulation."""
+    rt = _RON * _ROFF / (_RON + _ROFF)
+    # Complementary gates keep Rt fixed. Only the Thevenin voltage changes.
+    steady = []
+    for lower in (_RON, _ROFF):
+        vth = _SUPPLY * lower / (_RON + _ROFF)
+        current = vth / (rt + _LOAD)
+        steady.append((current, current * _LOAD))
+    # For A acting on (iL, vC), exp(A dt) = exp(a dt) [I cos(w dt) + (A-aI) sin(w dt)/w].
+    a11, a12, a21, a22 = -rt / _L, -1 / _L, 1 / _C, -1 / (_LOAD * _C)
+    a = (a11 + a22) / 2
+    w = sqrt(a11 * a22 - a12 * a21 - a * a)
+    dt = 1e-6
+    envelope = exp(a * dt)
+    sine, cosine = envelope * sin(w * dt) / w, envelope * cos(w * dt)
+    m11, m12 = cosine + sine * (a11 - a), sine * a12
+    m21, m22 = sine * a21, cosine + sine * (a22 - a)
+    current = voltage = 0.0
+    for us in range(20_001):
+        high = int(us % 50 < 25)
+        yield f"0.{us:06d}", high, 1 - high, voltage, "synthetic_analytic"
+        i_eq, v_eq = steady[high]
+        di, dv = current - i_eq, voltage - v_eq
+        current = i_eq + m11 * di + m12 * dv
+        voltage = v_eq + m21 * di + m22 * dv
+
+
+def export_buck(folder: Path) -> None:
+    """Create a new model/drive pair. Never merge with an existing teaching folder."""
+    folder.mkdir()
+    created = []
+    try:
+        model = folder / "buck.circuit.json"
+        with model.open("x", encoding="utf-8") as stream:
+            created.append((model, os.fstat(stream.fileno())))
+            json.dump(_buck_model(), stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        data = folder / "buck.csv"
+        with data.open("x", encoding="utf-8", newline="") as stream:
+            created.append((data, os.fstat(stream.fileno())))
+            writer = csv.writer(stream)
+            writer.writerow(("time_s", "gate_high", "gate_low", "measured_v", "origin"))
+            writer.writerows(_buck_rows())
+    except OSError:
+        for path, identity in created:
+            if path.exists() and os.path.samestat(identity, path.lstat()):
+                path.unlink()
+        if not any(folder.iterdir()):
+            folder.rmdir()
+        raise
+
+
 EXPORTS = (
     ("保存教学工程…", "pulse.vvp.json", export_project,
      "工程只保留结构。要查看各个采样时刻，请同时导出录制长表。"),
@@ -136,7 +218,7 @@ EXPORTS = (
 class Teaching:
     id = "teaching"
     title = "教学实验台"
-    description = "通过五台虚拟设备认识信号流向、滤波和采样。可导出合成波形。"
+    description = "从脉冲滤波实验认识信号流向与采样，或导出同步降压电路和合成解析参考。"
 
     def open(self, parent: object) -> Runtime | None:
         from PySide6.QtCore import Qt
@@ -208,6 +290,29 @@ class Teaching:
         describe(0)
         save_button.clicked.connect(save)
         layout.addWidget(status)
+        layout.addWidget(QLabel("<b>同步降压实验 · 24 V 输入，20 kHz 互补门控</b>"))
+        tip = QLabel("导出后在 Simulation 打开电路和 CSV，比较每区间 1 步和 8 步的输出误差。"
+                     "参考电压来自解析计算，未使用设备实测数据。")
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+        buck = QPushButton("导出同步降压实验…")
+        buck.setAutoDefault(False)
+
+        def save_buck():
+            parent_folder = QFileDialog.getExistingDirectory(dialog, "选择存放新 buck-lab 文件夹的位置")
+            if not parent_folder:
+                return
+            try:
+                export_buck(Path(parent_folder) / "buck-lab")
+            except FileExistsError:
+                status.setText("buck-lab 已存在，请选择其他目录。")
+            except OSError:
+                status.setText("保存实验失败，请检查目录权限。")
+            else:
+                status.setText("已保存 buck-lab 文件夹。先打开 buck.circuit.json，再选 buck.csv。")
+
+        buck.clicked.connect(save_buck)
+        layout.addWidget(buck)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("进入工作台")
         buttons.button(QDialogButtonBox.Ok).setObjectName("primary")

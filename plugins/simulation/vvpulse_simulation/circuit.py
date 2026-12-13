@@ -1,4 +1,4 @@
-"""Small linear circuits, explicit initial conditions and sampled independent sources."""
+"""Piecewise linear circuits with sampled drives, switches and explicit initial states."""
 
 from __future__ import annotations
 
@@ -19,6 +19,9 @@ MAX_ELEMENTS = 64
 MAX_PROBES = 16
 MAX_FILE_BYTES = 1024 * 1024
 LU_CACHE_SIZE = 12
+MAX_SUBSTEPS = 64
+MAX_STEPS = 1_000_000
+MAX_SWITCH_RATIO = 1e12
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +33,8 @@ class Element:
     value: float | None = None
     channel: str | None = None
     initial: float = 0.0
+    ron: float | None = None
+    roff: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +61,10 @@ class Circuit:
     @property
     def channels(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(e.channel for e in self.elements if e.channel is not None))
+
+    @property
+    def gates(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(e.channel for e in self.elements if e.kind == "S"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,16 +113,28 @@ def _terminals(row: dict, nodes: tuple[str, ...]) -> tuple[str, str]:
     return p, n
 
 
+def _channel(value: object) -> str:
+    channel = _id(value)
+    if channel == "time_s" or channel.startswith("measured_"):
+        raise ValueError(f"通道 {channel} 使用了保留列名")
+    return channel
+
+
 def _element(key: str, row: dict, nodes: tuple[str, ...]) -> Element:
     p, n = _terminals(row, nodes)
     kind = row.get("kind")
     base = {"id", "kind", "p", "n"}
+    if kind == "S":
+        if row.keys() != base | {"channel", "ron", "roff"}:
+            raise ValueError(f"开关 {key} 必须指定 channel、ron 和 roff")
+        ron = _number(row["ron"], key)
+        roff = _number(row["roff"], key)
+        if not 0 < ron < roff or roff / ron > MAX_SWITCH_RATIO:
+            raise ValueError(f"开关 {key} 要求 0 < ron < roff，且 roff / ron 不超过 1e12")
+        return Element(key, kind, p, n, channel=_channel(row["channel"]), ron=ron, roff=roff)
     if kind in ("V", "I"):
         if row.keys() == base | {"channel"}:
-            channel = _id(row["channel"])
-            if channel == "time_s" or channel.startswith("measured_"):
-                raise ValueError(f"通道 {channel} 使用了保留列名")
-            return Element(key, kind, p, n, channel=channel)
+            return Element(key, kind, p, n, channel=_channel(row["channel"]))
         if row.keys() == base | {"value"}:
             return Element(key, kind, p, n, value=_number(row["value"], key))
         raise ValueError(f"源 {key} 必须且只能指定 value 或 channel")
@@ -147,7 +168,7 @@ def _check_topology(circuit: Circuit) -> None:
         if e.kind in ("C", "V") and not join(e):
             raise ValueError(f"初始电路奇异，元件 {e.id} 闭合了电容或电压源构成的电压约束回路")
     for e in circuit.elements:
-        if e.kind == "R":
+        if e.kind in ("R", "S"):
             join(e)
     floating = [node for node, group in groups.items() if group != groups[circuit.ground]]
     if floating:
@@ -184,6 +205,11 @@ def compile_circuit(obj: object) -> Circuit:
         else:
             raise ValueError(f"探针 {key} 的类型或字段不正确")
     circuit = Circuit(name, ground, nodes, elements, tuple(probes))
+    if set(circuit.gates).intersection(e.channel for e in elements if e.kind in ("V", "I")):
+        raise ValueError("开关门控通道不得与电压源或电流源的通道重名")
+    voltage_channels = {e.channel for e in elements if e.kind == "V" and e.channel is not None}
+    if voltage_channels.intersection(e.channel for e in elements if e.kind == "I"):
+        raise ValueError("电压源与电流源不得共用同一驱动通道，请分别提供 V 和 A 的数据列")
     _check_topology(circuit)
     _plan(circuit)
     return circuit
@@ -280,6 +306,8 @@ class _Plan:
         self.dynamic = []
         self.inputs = []
         self.states = []
+        self.switches = []
+        self.gate_bits = {name: 1 << index for index, name in enumerate(circuit.gates)}
         for e in circuit.elements:
             i = branches[e.id]
             p, n = nodes[e.p], nodes[e.n]
@@ -287,7 +315,7 @@ class _Plan:
             for node, sign in ((p, 1.0), (n, -1.0)):
                 if node != -1:
                     a[node][i] = sign
-                    if e.kind in ("R", "V", "C"):
+                    if e.kind in ("R", "V", "C", "S"):
                         a[i][node] = sign
                     elif e.kind == "L":
                         self.dynamic.append((i, node, -sign, e.value))
@@ -295,6 +323,9 @@ class _Plan:
                 a[i][i] = 1.0
             if e.kind == "R":
                 a[i][i] = -e.value
+            elif e.kind == "S":
+                a[i][i] = -e.roff
+                self.switches.append((i, self.gate_bits[e.channel], e.ron))
             elif e.kind in ("V", "I"):
                 if e.channel is None:
                     rhs[i] = e.value
@@ -315,9 +346,14 @@ class _Plan:
         # At dt = 0, each C fixes its voltage and each L fixes its current.
         self.initial = _LU(a)
 
-    def factor(self, interval_ns: int) -> _LU:
-        dt = interval_ns / 1_000_000_000
+    def factor(self, interval_ns: int, gates: int, substeps: int) -> _LU:
         matrix = [row.copy() for row in self.matrix]
+        for slot, bit, ron in self.switches:
+            if gates & bit:
+                matrix[slot][slot] = -ron
+        if not interval_ns:
+            return _LU(matrix)
+        dt = interval_ns / (1_000_000_000 * substeps)
         for i, j, sign, parameter in self.dynamic:
             coefficient = sign * dt / parameter
             if not coefficient or not math.isfinite(coefficient):
@@ -351,14 +387,19 @@ def simulate(
     drives: Mapping[str, Sequence[float]] | None = None,
     *,
     measured: Mapping[str, Sequence[float]] | None = None,
+    substeps: int = 1,
     cancel: Event | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> Trace:
-    """Hold each left sample for one BE step. Observe the right limit at source changes."""
+    """Hold left drives for all BE substeps. Report the right limit at each sample."""
     if not isinstance(circuit, Circuit):
         raise ValueError("请先编译电路")
     if not isinstance(times_ns, Sequence) or not 2 <= len(times_ns) <= MAX_ROWS:
         raise ValueError(f"需要 2 至 {MAX_ROWS} 个采样点")
+    if type(substeps) is not int or not 1 <= substeps <= MAX_SUBSTEPS:
+        raise ValueError(f"每区间子步数须为 1 至 {MAX_SUBSTEPS} 的整数")
+    if (len(times_ns) - 1) * substeps > MAX_STEPS:
+        raise ValueError(f"积分步数超过 {MAX_STEPS}，请减少子步或缩短记录")
     if cancel is not None and cancel.is_set():
         raise CancelledError()
     times = tuple(times_ns)
@@ -378,6 +419,8 @@ def simulate(
     factor = lru_cache(maxsize=LU_CACHE_SIZE)(plan.factor)
     rhs = plan.rhs.copy()
     drive_slots = [(slot, inputs[key], key) for slot, key in plan.inputs]
+    gate_slots = [(bit, inputs[key], key) for key, bit in plan.gate_bits.items()]
+    gates = 0
     solution = None
     if progress:
         progress(0, count)
@@ -386,19 +429,32 @@ def simulate(
             raise CancelledError()
         if index and plan.dynamic:
             # RHS still contains the preceding sources and storage states.
-            solution = factor(t - times[index - 1]).solve(rhs)
-            for slot, p, n in plan.states:
-                rhs[slot] = solution[p] - solution[n]
-                if not math.isfinite(rhs[slot]):
-                    raise ValueError("储能状态超出有限数范围")
+            lu = factor(t - times[index - 1], gates, substeps)
+            for _ in range(substeps):
+                if cancel is not None and cancel.is_set():
+                    raise CancelledError()
+                solution = lu.solve(rhs)
+                for slot, p, n in plan.states:
+                    rhs[slot] = solution[p] - solution[n]
+                    if not math.isfinite(rhs[slot]):
+                        raise ValueError("储能状态超出有限数范围")
         changed = False
         for slot, series, key in drive_slots:
             sample = _number(series[index], key)
             changed |= rhs[slot] != sample
             rhs[slot] = sample
-        if solution is None or changed:
+        next_gates = 0
+        for bit, series, key in gate_slots:
+            state = series[index]
+            if type(state) not in (bool, int, float) or state not in (0, 1):
+                raise ValueError(f"门控通道 {key} 第 {index + 1} 点仅允许布尔值或数值 0、1")
+            if state:
+                next_gates |= bit
+        if solution is None or changed or gates != next_gates:
             # Recompute algebraic variables without advancing capacitor V or inductor I.
-            solution = plan.initial.solve(rhs)
+            gates = next_gates
+            instantaneous = factor(0, gates, substeps) if gates else plan.initial
+            solution = instantaneous.solve(rhs)
         for key, p, n in plan.outputs:
             value = solution[p] - solution[n]
             if not math.isfinite(value):
