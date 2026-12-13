@@ -1,0 +1,67 @@
+"""The installer can be checked from a source tree without freezing Qt."""
+
+import os
+import runpy
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+ROOT = Path(__file__).resolve().parents[1]
+WINDOWS = ROOT / "packaging" / "windows"
+build = runpy.run_path(str(WINDOWS / "build.py"))
+launcher = runpy.run_path(str(WINDOWS / "launcher.py"))
+
+
+class InstallerTests(unittest.TestCase):
+    def test_search_paths_exclude_project_and_working_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host = Path(tmp).resolve() / "host"
+            bundle = host / "_internal"
+            bundle.mkdir(parents=True)
+            plugins = host / "user-plugins"
+            paths = ["", ".", str(Path.cwd()), str(host.parent / "project"),
+                     str(bundle), str(bundle / "base_library.zip")]
+            allowed = launcher["search_paths"]
+            self.assertEqual(allowed(host / "VVPulse.exe", bundle, paths), paths[-2:])
+            plugins.mkdir()
+            self.assertEqual(allowed(host / "VVPulse.exe", bundle, paths),
+                             paths[-2:] + [str(plugins)])
+
+    def test_components_and_bounded_removal(self):
+        manifest = (WINDOWS / "VVPulse.iss").read_text("utf-8")
+        self.assertIn("PrivilegesRequired=lowest", manifest)
+        self.assertIn('Name: "studio"; Description: "Studio only"', manifest)
+        with tempfile.TemporaryDirectory() as tmp:
+            components = Path(tmp) / "components"
+            for name in build["PLUGINS"]:
+                package = components / name / f"vvpulse_{name}"
+                package.mkdir(parents=True)
+                (package / "__init__.py").touch()
+                self.assertIn(f"Components: {name};", manifest)
+            build["write_removal_list"](components)
+            lines = (Path(tmp) / "remove-components.iss").read_text("ascii").splitlines()
+            self.assertEqual(len(lines), len(build["PLUGINS"]) * 2)
+            for line in lines:
+                self.assertIn(r"{app}\user-plugins\vvpulse_", line)
+                self.assertIn("Components: not ", line)
+                self.assertNotIn("*", line)
+                self.assertNotIn("filesandordirs", line)
+
+    def test_frozen_plugin_instructions(self):
+        from PySide6.QtWidgets import QApplication, QLabel
+        from vvpulse.studio import MainWindow, _Plugins
+
+        app = QApplication.instance() or QApplication([])
+        with patch.object(sys, "frozen", True, create=True):
+            window = MainWindow(providers=[])
+            dialog = _Plugins(window)
+            labels = " ".join(x.text() for x in dialog.findChildren(QLabel))
+            self.assertNotIn("pip install", labels)
+            self.assertIn("安装程序", labels)
+            window.close()
+            window.deleteLater()
+            app.processEvents()

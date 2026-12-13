@@ -1,0 +1,31 @@
+# Windows 开发预览安装包
+
+VVPulse 2.0.0.dev1 的 Windows x64 构建面向开发验证。安装包未签名，当前工作流只生成供检查的构建产物。请选择可信来源，运行前核对构建所对应的源码提交。
+
+## 安装、调整和移除
+
+1. 运行 `VVPulse-2.0.0.dev1-win-x64-setup.exe`。默认安装到当前用户的本地程序目录，可更改到自己有写入权限的独立位置。无需管理员权限。不要使用共享写入目录。
+2. 默认只安装 Studio。选择自定义安装可以分别勾选 Teaching、Simulation、Recordings、Logic。插件文件和 Python 包元数据随安装程序提供，无需另外安装 Python。
+3. 通过开始菜单启动 VVPulse，打开插件中心。确认来源可信后才打开插件。插件在主程序进程内运行，拥有当前用户的权限。
+4. 需要增减插件时关闭 VVPulse，重新运行同版本安装程序，保持原安装位置并调整组件选项。请勿将个人文件放进安装目录。通过 Windows「已安装的应用」可以卸载。
+
+安装版本在可执行文件旁的 `user-plugins` 下查找组件，不读取系统 Python 已安装的插件，也不会向导入路径添加工作目录或工程所在目录。请不要手动混用 pip 安装或修改安装目录。本版不提供自动更新、远程下载插件或签名校验。
+
+## 本地构建
+
+使用 Windows x64、Python 3.12 x64 和干净的虚拟环境。先准备好当前项目所需的 PySide6，以及 PyInstaller 6、setuptools 77.0.3 以上和 wheel。编译安装向导还需本机已有 Inno Setup 6.3 以上的 ISCC。构建脚本只使用当前环境和本地源码。
+
+```powershell
+python -B packaging/windows/build.py
+ISCC.exe packaging/windows/VVPulse.iss
+```
+
+首条命令从四个插件分别构建本地 wheel，将主程序冻结为独立目录，并在无组件、逐步加入组件和移除组件后验证入口发现。构建时另行核对临时目录内插件文件的哈希值，加载四个本地入口及预览模块，并离屏打开教学工作台。输出为 `dist/windows/VVPulse` 和 `dist/windows/components`。已有输出时构建脚本会退出，请先自行保留上一次结果或使用干净的工作区。第二条命令把文件编译为 `dist/windows/installer` 中的安装程序，不会启动安装。
+
+在 GitHub 的 Actions 页选择 **Windows preview installer**，点击 **Run workflow**，选择要构建的分支并运行。任务在 Windows 托管环境检查 ISCC，缺少编译器会明确失败。工作流仅在该临时环境中静默验证默认安装、选装全部插件、缩减到仅教学插件和卸载。成功后从该次运行的 Artifacts 下载产物，保留期为 7 天。工作流不会创建 Release。
+
+## 分发检查
+
+项目与随附插件采用 GPL-3.0-or-later。主程序中保留动态加载的 Qt 库，安装目录的 `licenses` 收录项目、Python 与构建环境能提供的依赖许可文件及版本清单。这里的清单只用于开发核对，不能替代分发前的完整审查。
+
+正式分发前应核对 Python、PySide6、Qt、Shiboken、PyInstaller 引导程序及其例外、Inno Setup 和其他随包二进制依赖的许可与再分发条件。按采用的授权补齐对应版本的许可证文本、第三方声明、完整对应源码及必要的构建和重新链接说明。应先在干净的 Windows 账户验证安装、增减组件、升级与卸载，并完成签名检查。

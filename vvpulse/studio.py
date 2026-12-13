@@ -195,14 +195,17 @@ class _Plugins(QDialog):
             layout.addWidget(warning)
         else:
             layout.addWidget(_label("暂无可用插件", "heading"))
-        note = _label("在源码根目录使用 Studio 的 Python 环境，按需安装并重启。", "note")
+        frozen = getattr(sys, "frozen", False)
+        note = _label("关闭 VVPulse，重新运行安装程序，在自定义安装中增减插件。"
+                      if frozen else "在源码根目录使用 Studio 的 Python 环境，按需安装并重启。", "note")
         note.setWordWrap(True)
         layout.addWidget(note)
-        commands = _label("python -m pip install ./plugins/teaching\n"
-                          "python -m pip install ./plugins/simulation\n"
-                          "python -m pip install ./plugins/recordings", "command")
-        commands.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
-        layout.addWidget(commands)
+        if not frozen:
+            commands = _label("\n".join(f"python -m pip install ./plugins/{name}"
+                                        for name in ("teaching", "simulation", "recordings", "logic")),
+                              "command")
+            commands.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+            layout.addWidget(commands)
         actions = _row()
         actions.addStretch()
         actions.addWidget(_button("关闭", self.reject))

@@ -1,0 +1,72 @@
+name: Windows preview installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Locate the preinstalled Inno Setup compiler
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+            $compiler = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          }
+          if (-not $compiler) { throw 'ISCC.exe is missing on the hosted runner.' }
+          "ISCC=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Prepare Python build dependencies
+        run: python -m pip install "PySide6>=6.6,<7" "PyInstaller>=6.10,<7" "setuptools>=77.0.3" wheel
+      - name: Check the host and plugin interfaces
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -v
+      - name: Stage and verify local components
+        run: python -B packaging/windows/build.py
+      - name: Compile the unsigned installer
+        shell: pwsh
+        run: '& $env:ISCC packaging/windows/VVPulse.iss'
+      - name: Check install, component changes and uninstall on this hosted runner only
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP ("VVPulse-" + [guid]::NewGuid().ToString("N"))
+          $setup = (Get-Item -Path 'dist/windows/installer/VVPulse-*-win-x64-setup.exe').FullName
+          $exe = Join-Path $target 'VVPulse.exe'
+          $uninstall = Join-Path $target 'unins000.exe'
+          function Invoke-PreviewProcess([string] $File, [string[]] $Arguments) {
+            $result = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden
+            if ($result.ExitCode -ne 0) { throw "$File failed with exit code $($result.ExitCode)" }
+          }
+          $options = @('/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $target + '"'))
+          if (Test-Path -LiteralPath $target) { throw 'Expected a fresh installation directory' }
+          try {
+            Invoke-PreviewProcess $setup $options
+            Invoke-PreviewProcess $exe @('--check-components')
+            Invoke-PreviewProcess $setup ($options + '/TYPE=custom' + '/COMPONENTS=studio,teaching,simulation,recordings,logic')
+            Invoke-PreviewProcess $exe @('--check-components','teaching','simulation','recordings','logic')
+            Invoke-PreviewProcess $setup ($options + '/TYPE=custom' + '/COMPONENTS=studio,teaching')
+            Invoke-PreviewProcess $exe @('--check-components','teaching')
+          } finally {
+            if (Test-Path -LiteralPath $uninstall) {
+              Invoke-PreviewProcess $uninstall @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
+            }
+          }
+          if (Test-Path -LiteralPath $exe) { throw 'Uninstall left the Studio executable behind' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VVPulse-Windows-preview-${{ github.sha }}
+          path: dist/windows/installer/VVPulse-*-win-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 7

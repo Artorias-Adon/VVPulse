@@ -12,14 +12,22 @@ python -m unittest discover -s tests -v
 python -m vvpulse
 ```
 
-Qt 交互测试使用离屏平台。检查界面时还应在实际桌面验证缩放、长中文名称、空工程和键盘操作。开发某个插件时可以单独执行 `python -m pip install -e ./plugins/teaching`，将目录替换成目标插件。入口点元数据改变后需重新安装并重启。
+Qt 交互测试使用离屏平台。检查界面时还应在实际桌面验证缩放、长中文名称、空工程和键盘操作。
+
+开发插件时可单独执行 `python -m pip install -e ./plugins/teaching`。按需将目录换成 `simulation`、`recordings` 或 `logic`。入口点元数据改变后需重新安装并重启。主包独立安装时应从空工作台启动，插件列表为空。
 
 ## 模块边界
 
-- 核心模块只使用标准库。CLI 的工程校验和检查应能在没有显示器的环境运行。
+- 核心模块只使用标准库，负责工程结构和信号最新值。教学数据、仿真模型、回放记录和算术计算图留在独立插件内。CLI 的工程校验和检查应能在没有显示器的环境运行。
 - Studio 负责显示拓扑与选中节点的信号。通过 UI 线程调用 `MainWindow.apply_samples(samples)` 更新读数，批次应有限。避免为每次采样重建整张图。
 - 扩展通过 `vvpulse.providers` 注册，入口指向提供方实例或无参类。提供方声明 `id`、`title`、`description`，在 `open(parent)` 中处理用户选择。成功返回 `Runtime`，取消返回 `None`。导入模块时不要启动任务或访问设备。
 - 工程保持为纯数据。不要从工程字符串执行代码、解析插件导入路径或发起连接。
+
+## 专项验证
+
+- **[仿真与导入](docs/simulation.md)**。用合成 CSV 检查 VVPhmi 时间精度、列号、单位、坏行和已有目标文件。辨识测试应独立改变后约 30% 的实测输出，确认前约 70% 估计出的 τ 保持不变，只有验证误差随之改变。
+- **[逻辑计算](docs/logic.md)**。新增运算需同时验证 JSON 校验、槽位指令、Python 求值和 C99 导出。用户提供的 ID 不得进入 C 源码。测试在临时目录中使用已有 GCC 或 cc 对照参考值。缺少编译器时仅跳过编译对照项。
+- **[打包检查](.github/workflows/ci.yml)**。分别检查主包单装和四个插件安装后的入口发现。Windows x64 安装包通过 [Windows preview installer](.github/workflows/installer.yml) 手动构建。按[安装说明](docs/installation.md)验证默认安装、重新运行安装程序增减组件及卸载。该工作流仅生成未签名的预览产物。
 
 ## 提交前检查
 
