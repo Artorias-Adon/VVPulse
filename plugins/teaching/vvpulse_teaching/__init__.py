@@ -2,6 +2,7 @@
 
 import csv
 import json
+from contextlib import ExitStack, suppress
 from math import cos, exp, sin, sqrt
 import os
 from pathlib import Path
@@ -146,7 +147,20 @@ def _buck_model():
     }
 
 
-def _buck_rows():
+def _buck_project():
+    return Project(
+        "同步降压 · 教学合成",
+        (Node("sw", "开关节点", 100, 150, "变换器"),
+         Node("L", "电感", 370, 150, "电感"),
+         Node("out", "输出负载", 640, 150, "直流")),
+        (Link("sw", "L", "输入"), Link("L", "out", "输出")),
+        (Signal("sw_v", "sw", "节点电压", "V"),
+         Signal("i", "L", "电感电流", "A"),
+         Signal("v", "out", "输出电压", "V")),
+    )
+
+
+def _buck_rows(reference=None):
     """Analytic transition for this fixed underdamped network, independent of Simulation."""
     rt = _RON * _ROFF / (_RON + _ROFF)
     # Complementary gates keep Rt fixed. Only the Thevenin voltage changes.
@@ -154,7 +168,7 @@ def _buck_rows():
     for lower in (_RON, _ROFF):
         vth = _SUPPLY * lower / (_RON + _ROFF)
         current = vth / (rt + _LOAD)
-        steady.append((current, current * _LOAD))
+        steady.append((current, current * _LOAD, vth))
     # For A acting on (iL, vC), exp(A dt) = exp(a dt) [I cos(w dt) + (A-aI) sin(w dt)/w].
     a11, a12, a21, a22 = -rt / _L, -1 / _L, 1 / _C, -1 / (_LOAD * _C)
     a = (a11 + a22) / 2
@@ -167,36 +181,54 @@ def _buck_rows():
     current = voltage = 0.0
     for us in range(20_001):
         high = int(us % 50 < 25)
+        i_eq, v_eq, vth = steady[high]
+        if reference is not None:
+            # Gate changes affect the switch node immediately. iL and vC are continuous.
+            ns = us * 1000
+            reference.writerow((ns, "sw_v", vth - rt * current, _QUALITY))
+            reference.writerow((ns, "i", current, _QUALITY))
+            reference.writerow((ns, "v", voltage, _QUALITY))
         yield f"0.{us:06d}", high, 1 - high, voltage, "synthetic_analytic"
-        i_eq, v_eq = steady[high]
         di, dv = current - i_eq, voltage - v_eq
         current = i_eq + m11 * di + m12 * dv
         voltage = v_eq + m21 * di + m22 * dv
 
 
 def export_buck(folder: Path) -> None:
-    """Create a new model/drive pair. Never merge with an existing teaching folder."""
+    """Export both analysis and replay pairs to a new directory only."""
     folder.mkdir()
+    folder_id = folder.lstat()
     created = []
+    complete = False
+
+    def create(name, newline=None):
+        path = folder / name
+        stream = files.enter_context(path.open("x", encoding="utf-8", newline=newline))
+        created.append((path, os.fstat(stream.fileno())))
+        return stream
+
     try:
-        model = folder / "buck.circuit.json"
-        with model.open("x", encoding="utf-8") as stream:
-            created.append((model, os.fstat(stream.fileno())))
-            json.dump(_buck_model(), stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-        data = folder / "buck.csv"
-        with data.open("x", encoding="utf-8", newline="") as stream:
-            created.append((data, os.fstat(stream.fileno())))
-            writer = csv.writer(stream)
+        with ExitStack() as files:
+            for name, content in (("buck.circuit.json", _buck_model()),
+                                  ("buck.vvp.json", _buck_project().to_dict())):
+                stream = create(name)
+                json.dump(content, stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+            writer = csv.writer(create("buck.csv", newline=""))
+            reference = csv.writer(create("buck-reference.csv", newline=""))
             writer.writerow(("time_s", "gate_high", "gate_low", "measured_v", "origin"))
-            writer.writerows(_buck_rows())
-    except OSError:
-        for path, identity in created:
-            if path.exists() and os.path.samestat(identity, path.lstat()):
-                path.unlink()
-        if not any(folder.iterdir()):
-            folder.rmdir()
-        raise
+            reference.writerow(("time_ns", "signal", "value", "quality"))
+            writer.writerows(_buck_rows(reference))
+        complete = True
+    finally:
+        if not complete:
+            for path, identity in reversed(created):
+                with suppress(OSError):
+                    if os.path.samestat(identity, path.lstat()):
+                        path.unlink()
+            with suppress(OSError):
+                if os.path.samestat(folder_id, folder.lstat()):
+                    folder.rmdir()  # Only succeeds if no unrelated files remain.
 
 
 EXPORTS = (
@@ -291,8 +323,9 @@ class Teaching:
         save_button.clicked.connect(save)
         layout.addWidget(status)
         layout.addWidget(QLabel("<b>同步降压实验 · 24 V 输入，20 kHz 互补门控</b>"))
-        tip = QLabel("导出后在 Simulation 打开电路和 CSV，比较每区间 1 步和 8 步的输出误差。"
-                     "参考电压来自解析计算，未使用设备实测数据。")
+        tip = QLabel("导出后在 Recordings 依次选择 buck.vvp.json 和 buck-reference.csv，"
+                     "即可回放三个测点的合成读数，无需新建工程。"
+                     "在 Simulation 打开 buck.circuit.json 和 buck.csv，可与解析参考对照。")
         tip.setWordWrap(True)
         layout.addWidget(tip)
         buck = QPushButton("导出同步降压实验…")
@@ -309,7 +342,7 @@ class Teaching:
             except OSError:
                 status.setText("保存实验失败，请检查目录权限。")
             else:
-                status.setText("已保存 buck-lab 文件夹。先打开 buck.circuit.json，再选 buck.csv。")
+                status.setText("已保存 buck-lab 中的 4 个文件。可关闭教学实验台，打开录制回放或仿真插件。")
 
         buck.clicked.connect(save_buck)
         layout.addWidget(buck)

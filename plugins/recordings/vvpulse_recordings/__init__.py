@@ -10,7 +10,7 @@ from .recording import read_recording
 class Recordings:
     id = "recordings"
     title = "录制数据查看"
-    description = "选择工程和长表 CSV，按采样时间浏览各信号最新读数。"
+    description = "选择工程和长表 CSV，在设备连接图或数据表中按采样时间回放。"
 
     def open(self, parent: object) -> Runtime | None:
         from PySide6.QtCore import Qt
@@ -41,9 +41,10 @@ class Recordings:
         dialog = Preview(parent, recording)
         try:
             if dialog.exec():
-                return recording.runtime_at(dialog.slider.value())
+                return recording.runtime_at(dialog.cursor.index)
             return None
         finally:
+            dialog.pause()
             dialog.deleteLater()
 
 

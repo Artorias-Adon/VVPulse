@@ -5,6 +5,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
+from .circuit import METHODS, load_circuit
 from .identification import fit
 from .model import read_csv, recording_origin
 from .vvphmi import ConversionError, convert
@@ -24,19 +25,21 @@ def main(argv=None) -> int:
     circuit = commands.add_parser("circuit", allow_abbrev=False)
     circuit.add_argument("model", type=Path, help="Circuit JSON")
     circuit.add_argument("record", type=Path, help="Local drive and measurement CSV")
+    circuit.add_argument("--method", choices=METHODS,
+                         help="Integration method (default: recorded method or backward Euler)")
     circuit.add_argument("--substeps", type=int, help="Integration steps per sample interval (1–64)")
     circuit.add_argument("--output", type=Path, help="New trace CSV, never overwritten")
     for command in (identify, legacy, circuit):
         command.add_argument("--json", action="store_true", help="Print one JSON object")
     args = parser.parse_args(argv)
     if args.command == "circuit":
-        from .circuit import load_circuit
         from .circuit_io import analyze
 
         try:
             if args.output is not None and args.output.suffix.lower() != ".csv":
                 raise ValueError("导出目标应为新的 CSV 文件")
-            analysis = analyze(load_circuit(args.model), args.record, substeps=args.substeps)
+            analysis = analyze(load_circuit(args.model), args.record, substeps=args.substeps,
+                               method=args.method)
             if args.output is not None:
                 analysis.export(args.output)
         except (OSError, ValueError) as exc:

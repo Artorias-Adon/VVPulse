@@ -16,8 +16,8 @@ def runtime_at(trace: Trace, index: int = -1) -> Runtime:
     signals = [
         Signal("input_v", "input", "输入", "V"),
         Signal("model_v", "rc", "模型输出", "V"),
-        Signal("tau_s", "rc", "时间常数", "s"),
-        Signal("initial_v", "rc", "初始电压", "V"),
+        Signal("tau_s", "rc", "设定时间常数", "s"),
+        Signal("initial_v", "rc", "设定初始电压", "V"),
     ]
     values = [point.reading.input_v, point.model_v, trace.tau_s, trace.points[0].model_v]
     if point.error_v is not None:
@@ -33,10 +33,13 @@ def runtime_at(trace: Trace, index: int = -1) -> Runtime:
     title = "RC 低通 · 合成数据" if trace.origin else "RC 低通 · 离线仿真"
     project = Project(title, tuple(nodes), tuple(links), tuple(signals))
     runtime = Runtime(project, mode="simulation")
-    runtime.apply(
-        Sample(signal.id, value, point.reading.time_ns, "simulation_synthetic" if trace.origin else "good")
-        for signal, value in zip(signals, values, strict=True)
-    )
+    def quality(key):
+        if trace.origin:
+            return "simulation_synthetic"
+        return "good" if key in ("input_v", "measured_v") else "simulation"
+
+    runtime.apply(Sample(signal.id, value, point.reading.time_ns, quality(signal.id))
+                  for signal, value in zip(signals, values, strict=True))
     return runtime
 
 

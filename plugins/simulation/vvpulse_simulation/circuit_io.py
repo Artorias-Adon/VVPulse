@@ -10,7 +10,7 @@ from pathlib import Path
 
 from vvpulse.core import Link, Node, Project, Runtime, Sample, Signal
 
-from .circuit import MAX_ROWS, MAX_SUBSTEPS, Circuit, Trace, simulate
+from .circuit import MAX_ROWS, MAX_SUBSTEPS, METHODS, Circuit, Trace, simulate
 from .excitation import Excitation, MAX_INPUT_VALUES
 from .model import SYNTHETIC_ORIGINS, _timestamp, synthetic_marker
 
@@ -18,6 +18,7 @@ MAX_BYTES = 64 * 1024 * 1024
 # At most 2M inputs plus 100k rows of 16 model/error pairs. Each float
 # (including the delimiter) takes at most 25 bytes in our CSV writer.
 MAX_TRACE_BYTES = 160 * 1024 * 1024
+SOLVER_FIELDS = {"solver:method", "solver:substeps", "solver:origin"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +29,7 @@ class Record:
     substeps: int = 1
     synthetic: bool = False
     origin: str = ""
+    method: str = "be"
 
 
 def seconds(ns: int) -> str:
@@ -58,6 +60,10 @@ def _trace_lines(stream, circuit: Circuit, cancel):
         if measured in fields:
             expected.extend((measured, "error:" + probe.id))
     numeric_count = len(expected) - 1
+    # Legacy exports used backward Euler and did not have a method column.
+    method = "solver:method" in fields
+    if method:
+        expected.append("solver:method")
     expected.extend(("solver:substeps", "solver:origin"))
     extra_origin = header.endswith(",origin")
     if extra_origin and "origin" not in circuit.channels:
@@ -69,7 +75,8 @@ def _trace_lines(stream, circuit: Circuit, cancel):
     # Validate the unquoted numeric layout without converting or retaining
     # exported model/error values. The solver always recomputes those columns.
     number = r"-?[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]{2,3})?,"
-    layout = re.compile(r"[0-9]{1,10}\.[0-9]{9}," + f"(?:{number}){{{numeric_count}}}"
+    method_field = "(?:" + "|".join(map(re.escape, METHODS)) + ")," if method else ""
+    layout = re.compile(r"[0-9]{1,10}\.[0-9]{9}," + f"(?:{number}){{{numeric_count}}}" + method_field
                         + r"[1-9][0-9]?,([a-z_]+)" + (r",\1" if extra_origin else ""))
     origin = None
     while True:
@@ -95,6 +102,8 @@ def read_record(circuit: Circuit, path: Path, *, cancel=None) -> Record:
         raise ValueError("请选择本地测量 CSV 文件")
     times = []
     substeps = None
+    method = None
+    solver_origin = None
     origins = set()
     drives = {name: [] for name in circuit.channels}
     probe_ids = {probe.id for probe in circuit.probes}
@@ -110,6 +119,8 @@ def read_record(circuit: Circuit, path: Path, *, cancel=None) -> Record:
                 raise ValueError("列名不能重复或留空")
             if "time_s" not in header:
                 raise ValueError("需要 time_s 时间列")
+            if any(name.startswith("solver:") and name not in SOLVER_FIELDS for name in header):
+                raise ValueError("不支持的 solver: 字段，请核对导出版本")
             if missing := drives.keys() - set(header):
                 raise ValueError("缺少驱动列 " + ", ".join(sorted(missing)))
             measured = {key.removeprefix("measured_"): []
@@ -118,7 +129,9 @@ def read_record(circuit: Circuit, path: Path, *, cancel=None) -> Record:
                 raise ValueError("存在未对应模型探针的 measured_ 列")
             clock = header.index("time_s")
             steps_col = header.index("solver:substeps") if "solver:substeps" in header else None
-            labels = [header.index(k) for k in ("origin", "solver:origin") if k in header and k not in drives]
+            method_col = header.index("solver:method") if "solver:method" in header else None
+            solver_col = header.index("solver:origin") if "solver:origin" in header else None
+            origin_col = header.index("origin") if "origin" in header and "origin" not in drives else None
             columns = [(header.index(name), series) for name, series in drives.items()]
             columns += [(header.index("measured_" + key), series)
                         for key, series in measured.items()]
@@ -135,6 +148,11 @@ def read_record(circuit: Circuit, path: Path, *, cancel=None) -> Record:
                 if times and ns <= times[-1]:
                     raise ValueError("time_s 必须严格递增")
                 times.append(ns)
+                if method_col is not None:
+                    value = row[method_col]
+                    if value not in METHODS or method is not None and value != method:
+                        raise ValueError("solver:method 必须是整段一致的 be 或 trapezoidal")
+                    method = value
                 if steps_col is not None:
                     value = row[steps_col]
                     if (not value.isascii() or not value.isdigit() or len(value) > 2
@@ -142,8 +160,15 @@ def read_record(circuit: Circuit, path: Path, *, cancel=None) -> Record:
                             or substeps is not None and int(value) != substeps):
                         raise ValueError("solver:substeps 必须是整段一致的 1 至 64 的整数")
                     substeps = int(value)
-                if labels:
-                    origins.add(synthetic_marker(*(row[k] for k in labels)))
+                if solver_col is not None:
+                    value = row[solver_col]
+                    if (value not in ("csv", *SYNTHETIC_ORIGINS)
+                            or solver_origin is not None and solver_origin != value
+                            or origin_col is not None and row[origin_col] != value):
+                        raise ValueError("solver:origin 来源标记无效或不一致")
+                    solver_origin = value
+                elif origin_col is not None:
+                    origins.add(synthetic_marker(row[origin_col]))
                 for index, series in columns:
                     series.append(_number(row[index]))
             if os.fstat(stream.fileno()).st_size != size:
@@ -152,8 +177,8 @@ def read_record(circuit: Circuit, path: Path, *, cancel=None) -> Record:
             raise ValueError(f"CSV 第 {reader.line_num} 行，{exc}") from exc
     if len(times) < 2:
         raise ValueError("至少需要两个采样点")
-    marker = synthetic_marker(*origins)
-    return Record(tuple(times), drives, measured, substeps or 1, bool(marker), marker)
+    marker = synthetic_marker(solver_origin or "", *origins)
+    return Record(tuple(times), drives, measured, substeps or 1, bool(marker), marker, method or "be")
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,10 +187,12 @@ class Analysis:
     record: Record
     trace: Trace
     substeps: int
+    method: str = "be"
 
     def summary(self) -> dict:
         return {
             "rows": len(self.trace.times_ns),
+            "method": self.method,
             "substeps": self.substeps,
             "synthetic": self.record.synthetic,
             "probes": [
@@ -196,13 +223,13 @@ class Analysis:
                 preserve = self.record.synthetic and "origin" not in columns
                 labels = ("origin",) if preserve else ()
                 values_origin = (origin,) if preserve else ()
-                writer.writerow(("time_s", *columns, "solver:substeps", "solver:origin", *labels))
+                writer.writerow(("time_s", *columns, "solver:method", "solver:substeps", "solver:origin", *labels))
                 total = len(self.trace.times_ns)
                 rows = zip(self.trace.times_ns, *columns.values(), strict=True)
                 for index, (ns, *values) in enumerate(rows):
                     if cancel is not None and cancel.is_set():
                         raise CancelledError()
-                    writer.writerow((seconds(ns), *values, self.substeps, origin, *values_origin))
+                    writer.writerow((seconds(ns), *values, self.method, self.substeps, origin, *values_origin))
                     if progress and ((index + 1) % 128 == 0 or index + 1 == total):
                         progress(index + 1, total)
         except (OSError, CancelledError, ValueError):
@@ -217,9 +244,12 @@ class Analysis:
         nodes, links, signals, samples = [], [], [], []
         first = None
 
-        def put(owner, key, name, unit, value):
+        def put(owner, key, name, unit, value, *, observed=False):
             signals.append(Signal(key, owner, name, unit))
-            samples.append(Sample(key, value, timestamp, "simulation_synthetic" if self.record.synthetic else "good"))
+            quality = "good" if observed else "simulation"
+            if self.record.synthetic:
+                quality = "simulation_synthetic"
+            samples.append(Sample(key, value, timestamp, quality))
 
         for k, net in enumerate(circuit.nodes):
             node = "net:" + net
@@ -235,10 +265,11 @@ class Analysis:
             links.extend((Link("net:" + item.p, node, "p"), Link(node, "net:" + item.n, "n")))
             value = self.record.drives[item.channel][index] if item.channel else item.value
             if item.kind == "S":
-                put(node, "gate:" + item.id, item.channel, "", bool(value))
+                put(node, "gate:" + item.id, item.channel, "", bool(value), observed=True)
                 put(node, "value:" + item.id, "当前电阻", "Ω", item.ron if value else item.roff)
                 continue
-            put(node, "value:" + item.id, item.channel or kinds[item.kind], units[item.kind], value)
+            put(node, "value:" + item.id, item.channel or "设定" + kinds[item.kind], units[item.kind],
+                value, observed=item.channel is not None)
             if item.kind in ("C", "L"):
                 put(node, "initial:" + item.id, "初值", "V" if item.kind == "C" else "A", item.initial)
         for probe in circuit.probes:
@@ -254,7 +285,8 @@ class Analysis:
             put(owner, "model:" + key, label, unit, self.trace.values[key][index])
             if key in self.record.measured:
                 reference = "合成参考" if self.record.synthetic else "实测"
-                put(owner, "measured:" + key, key + " " + reference, unit, self.record.measured[key][index])
+                put(owner, "measured:" + key, key + " " + reference, unit,
+                    self.record.measured[key][index], observed=True)
                 put(owner, "error:" + key, key + " 偏差", unit, self.trace.errors[key][index])
                 put(owner, "rmse:" + key, key + " 全程 RMSE", unit, self.trace.rmse[key])
         nodes.sort(key=lambda node: node.id != first)
@@ -265,14 +297,18 @@ class Analysis:
         return runtime
 
 
-def analyze(circuit: Circuit, path: Path | Excitation, *, substeps=None, cancel=None, progress=None) -> Analysis:
+def analyze(circuit: Circuit, path: Path | Excitation, *, substeps=None, method=None,
+            cancel=None, progress=None) -> Analysis:
+    if method is not None and method not in METHODS:
+        raise ValueError("积分方法须为 be 或 trapezoidal")
     if isinstance(path, Excitation):
         steps = 1 if substeps is None else substeps
         times, drives = path.generate(circuit, steps, cancel)
-        record = Record(times, drives, {}, steps, synthetic=True)
+        record = Record(times, drives, {}, steps, synthetic=True, origin="synthetic", method=method or "be")
     else:
         record = read_record(circuit, path, cancel=cancel)
         steps = record.substeps if substeps is None else substeps
+    effective = record.method if method is None else method
     trace = simulate(circuit, record.times_ns, record.drives, measured=record.measured,
-                     cancel=cancel, progress=progress, substeps=steps)
-    return Analysis(circuit, record, trace, steps)
+                     cancel=cancel, progress=progress, substeps=steps, method=effective)
+    return Analysis(circuit, record, trace, steps, effective)

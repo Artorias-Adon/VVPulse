@@ -22,6 +22,7 @@ LU_CACHE_SIZE = 12
 MAX_SUBSTEPS = 64
 MAX_STEPS = 1_000_000
 MAX_SWITCH_RATIO = 1e12
+METHODS = ("be", "trapezoidal")
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,8 +318,6 @@ class _Plan:
                     a[node][i] = sign
                     if e.kind in ("R", "V", "C", "S"):
                         a[i][node] = sign
-                    elif e.kind == "L":
-                        self.dynamic.append((i, node, -sign, e.value))
             if e.kind in ("L", "I"):
                 a[i][i] = 1.0
             if e.kind == "R":
@@ -334,8 +333,8 @@ class _Plan:
             elif e.kind in ("C", "L"):
                 rhs[i] = e.initial
                 self.states.append((i, p, n) if e.kind == "C" else (i, i, -1))
-                if e.kind == "C":
-                    self.dynamic.append((i, i, -1.0, e.value))
+                # C's rate depends on its current, L's on the p-to-n voltage.
+                self.dynamic.append((i, i, -1, e.value) if e.kind == "C" else (i, p, n, e.value))
         self.outputs = [
             (probe.id, nodes[probe.p], nodes[probe.n]) if probe.kind == "voltage"
             else (probe.id, branches[probe.element], -1)
@@ -346,20 +345,26 @@ class _Plan:
         # At dt = 0, each C fixes its voltage and each L fixes its current.
         self.initial = _LU(a)
 
-    def factor(self, interval_ns: int, gates: int, substeps: int) -> _LU:
+    def factor(self, interval_ns: int, gates: int, substeps: int, trapezoidal: bool = False):
         matrix = [row.copy() for row in self.matrix]
         for slot, bit, ron in self.switches:
             if gates & bit:
                 matrix[slot][slot] = -ron
         if not interval_ns:
-            return _LU(matrix)
-        dt = interval_ns / (1_000_000_000 * substeps)
-        for i, j, sign, parameter in self.dynamic:
-            coefficient = sign * dt / parameter
+            return _LU(matrix), ()
+        dt = interval_ns / (1_000_000_000 * substeps * (2 if trapezoidal else 1))
+        history = []
+        for i, p, n, parameter in self.dynamic:
+            coefficient = dt / parameter
             if not coefficient or not math.isfinite(coefficient):
                 raise ValueError("步长与储能元件参数的比值超出有效范围")
-            matrix[i][j] = coefficient
-        return _LU(matrix)
+            if p != -1:
+                matrix[i][p] = -coefficient
+            if n != -1:
+                matrix[i][n] = coefficient
+            if trapezoidal:
+                history.append((i, p, n, coefficient))
+        return _LU(matrix), tuple(history)
 
 
 @lru_cache(maxsize=4)
@@ -388,12 +393,16 @@ def simulate(
     *,
     measured: Mapping[str, Sequence[float]] | None = None,
     substeps: int = 1,
+    method: str = "be",
     cancel: Event | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> Trace:
-    """Hold left drives for all BE substeps. Report the right limit at each sample."""
+    """Hold left drives through each interval, then report the right limit."""
     if not isinstance(circuit, Circuit):
         raise ValueError("请先编译电路")
+    if type(method) is not str or method not in METHODS:
+        raise ValueError("积分方法须为 be 或 trapezoidal")
+    trapezoidal = method == "trapezoidal"
     if not isinstance(times_ns, Sequence) or not 2 <= len(times_ns) <= MAX_ROWS:
         raise ValueError(f"需要 2 至 {MAX_ROWS} 个采样点")
     if type(substeps) is not int or not 1 <= substeps <= MAX_SUBSTEPS:
@@ -429,10 +438,17 @@ def simulate(
             raise CancelledError()
         if index and plan.dynamic:
             # RHS still contains the preceding sources and storage states.
-            lu = factor(t - times[index - 1], gates, substeps)
+            lu, history = factor(t - times[index - 1], gates, substeps, trapezoidal)
             for _ in range(substeps):
                 if cancel is not None and cancel.is_set():
                     raise CancelledError()
+                if history:
+                    # Use the previous substep's solution. At a switching instant
+                    # this is the new right limit, never the pre-switch derivative.
+                    for slot, p, n, coefficient in history:
+                        rhs[slot] += coefficient * (solution[p] - solution[n])
+                        if not math.isfinite(rhs[slot]):
+                            raise ValueError("梯形积分历史项超出有限数范围，请减小步长")
                 solution = lu.solve(rhs)
                 for slot, p, n in plan.states:
                     rhs[slot] = solution[p] - solution[n]
@@ -453,7 +469,7 @@ def simulate(
         if solution is None or changed or gates != next_gates:
             # Recompute algebraic variables without advancing capacitor V or inductor I.
             gates = next_gates
-            instantaneous = factor(0, gates, substeps) if gates else plan.initial
+            instantaneous = factor(0, gates, substeps)[0] if gates else plan.initial
             solution = instantaneous.solve(rhs)
         for key, p, n in plan.outputs:
             value = solution[p] - solution[n]

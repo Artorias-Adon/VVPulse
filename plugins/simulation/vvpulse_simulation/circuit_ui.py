@@ -8,13 +8,13 @@ from threading import Event
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView,
-    QLabel, QProgressBar, QTableView, QVBoxLayout,
+    QLabel, QProgressBar, QPushButton, QTableView, QVBoxLayout,
 )
 
 from .circuit import Circuit, load_circuit
 from .circuit_io import Analysis, analyze, seconds
 from .excitation import Excitation
-from .run_config import RunConfig
+from .run_config import METHOD_LABELS, RunConfig
 from .waveform import Plot
 
 
@@ -50,7 +50,9 @@ class ProbeTable(QAbstractTableModel):
 
 
 class Preview(QDialog):
-    def __init__(self, parent, circuit: Circuit, source: Path | Excitation, *, substeps=None):
+    ADJUST = 2
+
+    def __init__(self, parent, circuit: Circuit, source: Path | Excitation, *, substeps=None, method=None):
         super().__init__(parent)
         self.setObjectName("circuitPreview")
         self.setStyleSheet("QDialog#circuitPreview { background: white; }")
@@ -66,14 +68,22 @@ class Preview(QDialog):
         row = QHBoxLayout()
         row.addWidget(QLabel("探针"))
         self.probes = QComboBox()
+        self.probes.setAccessibleName("探针")
+        self.probes.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.probes.setMinimumContentsLength(12)
         for probe in circuit.probes:
             target = probe.element if probe.element else f"{probe.p} − {probe.n}"
             self.probes.addItem(f"{probe.id}  ·  {target}  /  {probe.unit}", probe.id)
         self.probes.currentIndexChanged.connect(self.choose_probe)
         row.addWidget(self.probes, 1)
-        self.metrics = QLabel()
-        row.addWidget(self.metrics)
+        self.adjust = QPushButton("调整设置…")
+        self.adjust.setAutoDefault(False)
+        self.adjust.clicked.connect(self.adjust_settings)
+        row.addWidget(self.adjust)
         layout.addLayout(row)
+        self.metrics = QLabel()
+        self.metrics.setWordWrap(True)
+        layout.addWidget(self.metrics)
         self.progress = QProgressBar()
         layout.addWidget(self.progress)
         self.plot = Plot()
@@ -102,13 +112,18 @@ class Preview(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        self.start(partial(analyze, circuit, source, substeps=substeps), "正在准备驱动并计算电路响应…")
+        self.start(partial(analyze, circuit, source, substeps=substeps, method=method),
+                   "正在准备驱动并计算电路响应…")
+
+    def adjust_settings(self):
+        self.done(self.ADJUST)
 
     def start(self, job, message):
         self.status.setText(message)
         self.progress.setRange(0, 0)
         self.progress.show()
         self.probes.setEnabled(False)
+        self.adjust.setEnabled(False)
         self.export.setEnabled(False)
         self.map_button.setEnabled(False)
         self.open_frame.setEnabled(False)
@@ -137,6 +152,7 @@ class Preview(QDialog):
             return
         self.timer.stop()
         self.progress.hide()
+        self.adjust.setEnabled(True)
         try:
             result = self.worker.result()
         except CancelledError:
@@ -161,6 +177,7 @@ class Preview(QDialog):
 
     def choose_probe(self):
         key = self.probes.currentData()
+        self.probes.setToolTip(self.probes.currentText())
         row = self.table.currentIndex().row()
         self.model = ProbeTable(self.analysis, key)
         self.table.setModel(self.model)
@@ -168,7 +185,12 @@ class Preview(QDialog):
         self.table.selectRow(row if row >= 0 else self.model.rowCount() - 1)
         self.table.scrollTo(self.table.currentIndex())
         origin = "合成激励" if self.analysis.record.synthetic else "CSV 驱动"
-        text = f"{origin}  ·  {self.model.rowCount():,} 点  ·  {self.analysis.substeps} 子步"
+        count = self.model.rowCount()
+        text = f"{origin}  ·  {count:,} 点"
+        if isinstance(self.source, Excitation) and self.source.align_edges:
+            extra = count - (self.source.duration_ns // self.source.step_ns + 1)
+            text += f"（补齐 {extra:,} 点）"
+        text += f"  ·  {METHOD_LABELS[self.analysis.method]}  ·  {self.analysis.substeps} 子步"
         if key in self.analysis.trace.rmse:
             unit = self.analysis.circuit.probes[self.probes.currentIndex()].unit
             text += f"   ·   RMSE {self.analysis.trace.rmse[key]:.6g} {unit}"
@@ -203,16 +225,19 @@ class Preview(QDialog):
 def run_circuit(parent, circuit: Circuit, *, prefer_csv=False):
     settings = RunConfig(parent, circuit, prefer_csv=prefer_csv)
     try:
-        if not settings.exec() or settings.source is None:
-            return None
-        dialog = Preview(parent, circuit, settings.source, substeps=settings.steps.value() or None)
+        while settings.exec() and settings.source is not None:
+            dialog = Preview(parent, circuit, settings.source, substeps=settings.steps.value() or None,
+                             method=settings.method.currentData())
+            try:
+                result = dialog.exec()
+                if result != Preview.ADJUST:
+                    return dialog.snapshot() if result == QDialog.Accepted else None
+            finally:
+                dialog.stop_work()
+                dialog.deleteLater()
+        return None
     finally:
         settings.deleteLater()
-    try:
-        return dialog.snapshot() if dialog.exec() else None
-    finally:
-        dialog.stop_work()
-        dialog.deleteLater()
 
 
 def open_circuit(parent, path: Path):

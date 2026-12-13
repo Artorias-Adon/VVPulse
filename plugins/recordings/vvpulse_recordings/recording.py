@@ -34,6 +34,85 @@ class Recording:
         return runtime
 
 
+class Cursor:
+    """One mutable latest-value index over immutable recording samples."""
+
+    def __init__(self, recording: Recording):
+        self.recording = recording
+        self.project = recording.project
+        self.index = len(recording.times) - 1
+        self.values = {key: channel[-1] for key, channel in recording.samples.items()}
+        groups = {}
+        for signal in self.project.signals:
+            groups.setdefault(signal.node, []).append(signal)
+        self._groups = {key: tuple(group) for key, group in groups.items()}
+        self._time = attrgetter("timestamp_ns")
+        # A sorted index of references, not a snapshot for each time step.
+        self._events = sorted((s for row in recording.samples.values() for s in row), key=self._time)
+        self._end = len(self._events)
+
+    def signals_for(self, node_id):
+        return self._groups.get(node_id, ())
+
+    def latest(self, signal_id):
+        return self.values.get(signal_id)
+
+    def seek(self, index: int) -> set[str]:
+        if not 0 <= index < len(self.recording.times):
+            raise IndexError(index)
+        if index == self.index:
+            return set()
+        timestamp = self.recording.times[index]
+        stop = bisect_right(self._events, timestamp, key=self._time)
+        start, end = sorted((self._end, stop))
+        channels = self.recording.samples
+        # Short seeks only touch the channels that changed in the traversed
+        # interval. For large jumps binary-search each recorded channel once.
+        if end - start < len(channels):
+            affected = {self._events[i].signal for i in range(start, end)}
+        else:
+            affected = channels.keys()
+        changed = set()
+        for key in affected:
+            channel = channels[key]
+            count = bisect_right(channel, timestamp, key=self._time)
+            sample = channel[count - 1] if count else None
+            if self.values.get(key) is not sample:
+                changed.add(key)
+                if sample is None:
+                    self.values.pop(key)
+                else:
+                    self.values[key] = sample
+        self.index, self._end = index, stop
+        return changed
+
+
+class Timeline:
+    """Map elapsed monotonic nanoseconds to sample indices without interpolation."""
+
+    def __init__(self, times):
+        self.times = times
+        self.span = times[-1] - times[0]
+        self.position = self.span
+        self.start = self.span
+
+    def seek(self, index):
+        self.position = self.times[index] - self.times[0]
+
+    def resume(self):
+        if self.position == self.span:
+            self.position = 0
+        self.start = self.position
+
+    def advance(self, elapsed_ns, speed):
+        numerator, denominator = speed
+        self.position = min(self.span, self.start + elapsed_ns * numerator // denominator)
+        return self.frame_at(self.position)
+
+    def frame_at(self, position):
+        return max(0, bisect_right(self.times, self.times[0] + position) - 1)
+
+
 def _value(text: str) -> float | bool:
     text = text.strip().lower()
     if text in ("true", "false"):

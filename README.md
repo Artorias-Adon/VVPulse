@@ -14,13 +14,13 @@ VVPulse 是 [VVPhmi](https://github.com/Artorias-Adon/VVVPrefect-elec-Tools) 的
 
 **Windows x64** 登录 GitHub 后进入 [Windows preview installer](https://github.com/Artorias-Adon/VVPulse/actions/workflows/installer.yml)，选择带绿色对勾的成功运行，展开 **Artifacts** 下载并解压预览包。产物保留 7 天，安装包未签名。只有具备仓库写入权限的成员可手动触发构建，下载已有产物无需触发。
 
-默认「仅安装工作台」，初次体验可通过「自定义安装」选装 Teaching、Designer 和 Simulation。安装后可在工程模式的「插件中心」添加同次构建的 `*.vvpplugin` 离线组件，重启生效。移除组件请按[安装说明](docs/installation.md)重新运行安装程序。
+默认「仅安装工作台」，初次体验可通过「自定义安装」选装 Teaching、Designer、Simulation 和 Recordings。安装后可在工程模式的「插件中心」添加同次构建的 `*.vvpplugin` 离线组件，重启生效。移除组件请按[安装说明](docs/installation.md)重新运行安装程序。
 
-**Python 3.11+** 建议使用独立虚拟环境。在源码根目录执行以下命令。第二条安装三个可选插件，只看已有工程时可跳过。
+**Python 3.11+** 建议使用独立虚拟环境。在源码根目录执行以下命令。第二条安装四个可选插件，只看已有工程时可跳过。
 
 ```sh
 python -m pip install .
-python -m pip install ./plugins/teaching ./plugins/designer ./plugins/simulation
+python -m pip install ./plugins/teaching ./plugins/designer ./plugins/simulation ./plugins/recordings
 python -m vvpulse
 ```
 
@@ -28,10 +28,13 @@ python -m vvpulse
 
 ## 从设备组态到电路仿真
 
+**[先看动态设备图](docs/bindings.md)** 只需 Teaching 和 Recordings。打开 Teaching，点「导出同步降压实验…」，选一个父目录。打开 Recordings，依次选新建的 `buck-lab/buck.vvp.json` 和 `buck-lab/buck-reference.csv`，点「播放」查看开关节点电压、电感电流和输出电压。数据来自合成解析参考，无需先建工程。早期预览版的 `buck-lab` 若只有两个文件，请用新版 Teaching 换一个父目录重新导出。
+
 1. **创建连接图。** 在空白工作台点「新建工程」。添加设备并拖动排布，选起点后点「连线」。给设备添加单位为 `V` 或 `A` 的信号，选中一项点「设为主读数」。点「另存为…」保存工程，再点「在工作台打开」。
-2. **画电路或导入教学实验。** 在插件中心打开 Teaching，点「导出同步降压实验…」，选择一个父目录。插件会在其中新建 `buck-lab` 文件夹。保存成功后点「取消」回到原工作台。打开 Simulation，选「绘制或编辑电路」，打开 `buck-lab/buck.circuit.json`。也可[从空白放置元件、接线和添加探针](docs/schematic.md)。设备连线不定义电气连接。
+2. **画电路或导入教学实验。** 按上方步骤导出实验，已有 `buck-lab` 可直接使用。打开 Simulation，选「绘制或编辑电路」，打开 `buck-lab/buck.circuit.json`。也可[从空白放置元件、接线和添加探针](docs/schematic.md)。设备连线不定义电气连接。
 3. **核对波形。** 点「运行仿真」，在「载入测量 CSV」页选择 `buck-lab/buck.csv`，将积分子步设为 2 后运行。选探针 `v` 比较模型和合成参考。关闭预览可返回原图修改和复算。使用实测记录时，按[数据要求](docs/using-circuits.md)核对时间、单位与方向。
-4. **回到设备图。** 在波形上选时刻，点「映射到工程…」，逐个选择单位相同的目标信号，再点「映射选中帧并打开」。工作台仅显示映射后的模型值，原工程文件不变。也可[保存映射或导出整段记录](docs/bindings.md)供回放。
+4. **回到设备图。** 在波形上选时刻，点「映射到工程…」，逐个选择单位相同的目标信号。可用自己的工程，也可将 `sw_v`、`i`、`v` 手动映射到 `buck.vvp.json` 的同名信号。点「映射选中帧并打开」查看当前模型值。
+5. **回放整段记录。** 需要整段模型值时，先在[映射窗口](docs/bindings.md)点「导出整段记录…」保存 CSV。在 [Recordings](plugins/recordings/README.md) 中先选目标工程，再选该 CSV。点「播放」观察读数变化，也可切到数据表逐帧核对。
 
 ## 六个可选插件
 
@@ -42,7 +45,7 @@ python -m vvpulse
 | Teaching | 教学实验台、合成数据与电路模型 | `python -m pip install ./plugins/teaching` |
 | [Designer](docs/designer.md) | 设备连接、布局、信号和主读数 | `python -m pip install ./plugins/designer` |
 | [Simulation](docs/using-circuits.md) | 绘制电路、仿真、实测对照和 RC 参数辨识 | `python -m pip install ./plugins/simulation` |
-| [Recordings](plugins/recordings/README.md) | 对照工程回放多信号记录 | `python -m pip install ./plugins/recordings` |
+| [Recordings](plugins/recordings/README.md) | 在连接图和数据表中变速回放多信号记录 | `python -m pip install ./plugins/recordings` |
 | [Logic](docs/logic.md) | 计算算术图，导出 C99 计算函数 | `python -m pip install ./plugins/logic` |
 | [Bridge](docs/bridge.md) | 手动读取同一账户下本机 VVPhmi 的只读缓存快照 | `python -m pip install ./plugins/bridge` |
 
