@@ -28,18 +28,34 @@ def check_media(app, guides):
     from PySide6.QtGui import QImage
     from vvpulse.help_player import VideoBox
 
+    def report(message):
+        # PyInstaller --windowed has no standard streams; its probe uses exit codes.
+        if sys.stderr is not None:
+            print(f"Help playback [{guide.id}] {message}", file=sys.stderr, flush=True)
+
     deadline = monotonic() + 25
     for guide in guides:
         media = {block.kind: block.path for topic in guide.topics for block in topic.blocks if block.path}
-        if (not guide.available or set(media) != {"image", "video"}
-                or QImage(str(media["image"]), "PNG").isNull()):
+        if not guide.available or set(media) != {"image", "video"}:
+            report(f"invalid guide or missing asset, available={guide.available}, media={sorted(media)}")
+            return False
+        if QImage(str(media["image"]), "PNG").isNull():
+            report("PNG decode failed")
             return False
         box = VideoBox(media["video"], guide.title)
         try:
             box.show()
             box.start.click()
+            if box.player is not None:
+                box.player.errorOccurred.connect(
+                    lambda code, detail: report(f"Qt player error: {code}, {detail}"))
             while box.screen.image.isNull():
-                if box.error.text() or monotonic() > deadline:
+                if box.error.text():
+                    report(f"before first video frame: {box.error.text()}")
+                    return False
+                if monotonic() > deadline:
+                    status = box.player.mediaStatus() if box.player is not None else "no player"
+                    report(f"timed out waiting for the first video frame, status={status}")
                     return False
                 app.processEvents()
                 sleep(0.02)
@@ -48,12 +64,15 @@ def check_media(app, guides):
             app.processEvents()
             if (not box.viewer or box.viewer.grab().isNull() or box.screen.window() != box.viewer
                     or box.player is not player or box.screen.image.isNull()):
+                report(f"expanded player lost its window, player or frame: {box.error.text()}")
                 return False
             box.viewer.reject()
             app.processEvents()
             if (box.viewer is not None or box.screen.window() != box
                     or box.player is not player or box.screen.image.isNull()):
+                report(f"return to inline player failed: {box.error.text()}")
                 return False
+            report("PNG, first video frame, expanded view and inline return passed")
         finally:
             box.dispose()
             box.close()
