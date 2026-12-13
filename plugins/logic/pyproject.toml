@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vvpulse-logic"
+version = "2.0.0.dev1"
+description = "Compile arithmetic dataflow graphs to a local execution plan and C99"
+requires-python = ">=3.11"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+dependencies = ["vvpulse>=2.0.0.dev1,<3"]
+
+[project.entry-points."vvpulse.providers"]
+logic = "vvpulse_logic:provider"
+
+[tool.setuptools]
+packages = ["vvpulse_logic"]

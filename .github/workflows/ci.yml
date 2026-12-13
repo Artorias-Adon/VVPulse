@@ -14,6 +14,7 @@ defaults:
 jobs:
   core:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.13"]
@@ -28,6 +29,7 @@ jobs:
 
   packages:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -39,7 +41,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Build the host and independent provider wheels
-        run: python -m pip wheel --no-deps --wheel-dir dist . ./plugins/teaching ./plugins/simulation ./plugins/recordings
+        run: python -m pip wheel --no-deps --wheel-dir dist . ./plugins/teaching ./plugins/simulation ./plugins/recordings ./plugins/logic
       - name: Check standalone installation
         run: |
           python -m pip install --no-index --find-links dist --no-deps --pre vvpulse
@@ -47,8 +49,14 @@ jobs:
           python -I -c "from vvpulse.sdk import discover; from vvpulse import __version__; from importlib.metadata import version; assert discover() == (); assert version('vvpulse') == __version__"
       - name: Check independent entry points
         run: |
-          python -m pip install --no-index --find-links dist --no-deps --pre vvpulse-teaching vvpulse-simulation vvpulse-recordings
-          python -I -c "from vvpulse.sdk import discover; import sys; assert {item.id for item in discover()} == {'teaching', 'simulation', 'recordings'}; assert not any(module.startswith('vvpulse_') for module in sys.modules)"
+          python -m pip install --no-index --find-links dist --no-deps --pre vvpulse-teaching vvpulse-simulation vvpulse-recordings vvpulse-logic
+          python -I -c "from vvpulse.sdk import discover; import sys; assert {item.id for item in discover()} == {'teaching', 'simulation', 'recordings', 'logic'}; assert not any(module.startswith('vvpulse_') for module in sys.modules)"
+          python -I -m vvpulse_logic --help
+      - name: Install Qt runtime libraries on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 libxkbcommon-x11-0 libxcb-cursor0
       - name: Install GUI dependencies and run the full offscreen suite
         run: |
           python -m pip install "PySide6>=6.6,<7"
