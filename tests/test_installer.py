@@ -73,12 +73,27 @@ class InstallerTests(unittest.TestCase):
                 self.assertIn(f"Components: {name};", manifest)
             build["write_removal_list"](components)
             lines = (Path(tmp) / "remove-components.iss").read_text("ascii").splitlines()
+            offline = (Path(tmp) / "uninstall-components.iss").read_text("ascii").splitlines()
+            self.assertEqual(offline, [line.split("; Components:")[0] for line in lines])
+            self.assertTrue(all("Components:" not in line for line in offline))
             self.assertEqual(len(lines), len(build["PLUGINS"]) * 2)
             for line in lines:
                 self.assertIn(r"{app}\user-plugins\vvpulse_", line)
                 self.assertIn("Components: not ", line)
                 self.assertNotIn("*", line)
                 self.assertNotIn("filesandordirs", line)
+
+    def test_installer_uses_separate_removal_lists(self):
+        manifest = (WINDOWS / "VVPulse.iss").read_text("utf-8")
+        install = manifest.split("[InstallDelete]")[1].split("\n[")[0]
+        self.assertIn("remove-components.iss", install)
+        self.assertNotIn("uninstall-components.iss", install)
+        workflow = (ROOT / ".github/workflows/installer.yml").read_text("utf-8")
+        self.assertIn("-Wait -PassThru -WindowStyle Hidden", workflow)
+        self.assertNotIn(".WaitForExit(", workflow)
+        self.assertIn("[IO.Path]::GetRelativePath", workflow)
+        self.assertIn("$remaining.Count -eq 1", workflow)
+        self.assertIn("Uninstall removed or changed an unrelated file", workflow)
 
     def test_frozen_plugin_instructions(self):
         from PySide6.QtWidgets import QApplication, QLabel

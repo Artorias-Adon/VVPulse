@@ -38,9 +38,9 @@ Name: "logic"; Description: "Logic - dataflow compiler"; Types: full
 #include "..\..\dist\windows\remove-components.iss"
 
 [UninstallDelete]
-; Installer-selected files are tracked by Inno. The same exact list for
-; unselected components covers later additions from the plugin center.
-#include "..\..\dist\windows\remove-components.iss"
+; Offline components can be added after setup. Only remove exact files from
+; this build, regardless of setup-time selections. Keep nonempty directories.
+#include "..\..\dist\windows\uninstall-components.iss"
 Type: dirifempty; Name: "{app}\user-plugins"
 
 [Files]

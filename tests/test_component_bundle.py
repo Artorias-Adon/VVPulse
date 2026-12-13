@@ -125,6 +125,20 @@ class BundleTests(unittest.TestCase):
             self.assertEqual({p.stem for p in package.glob("*.py")}, modules)
         script = (WINDOWS / "VVPulse.iss").read_text("utf-8")
         section = script.split("[UninstallDelete]")[1].split("\n[")[0]
-        self.assertIn("remove-components.iss", section)
+        self.assertIn("uninstall-components.iss", section)
+        self.assertNotIn("remove-components.iss", section)
         self.assertNotIn("*", section)
         self.assertNotIn("filesandordirs", section)
+
+    def test_uninstall_targets_only_staged_component_paths(self):
+        root = self.stage / "components"
+        bundle["BUILD"]["write_removal_list"](root)
+        entries = (self.stage / "uninstall-components.iss").read_text("ascii").splitlines()
+        expected = []
+        for component in root.iterdir():
+            for path in component.rglob("*"):
+                relative = path.relative_to(component).as_posix().replace("/", "\\")
+                action = "dirifempty" if path.is_dir() else "files"
+                expected.append(f'Type: {action}; Name: "{{app}}\\user-plugins\\{relative}"')
+        self.assertCountEqual(entries, expected)
+        self.assertFalse(any("local-note.txt" in line for line in entries))

@@ -42,17 +42,15 @@ jobs:
         run: python -B packaging/windows/make_components.py
       - name: Check install, component changes and uninstall on this hosted runner only
         shell: pwsh
+        timeout-minutes: 8
         run: |
           $target = Join-Path $env:RUNNER_TEMP ("VVPulse-" + [guid]::NewGuid().ToString("N"))
           $setup = (Get-Item -Path 'dist/windows/installer/VVPulse-*-win-x64-setup.exe').FullName
           $exe = Join-Path $target 'VVPulse.exe'
           $uninstall = Join-Path $target 'unins000.exe'
           function Invoke-PreviewProcess([string] $File, [string[]] $Arguments) {
-            $result = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru -WindowStyle Hidden
-            if (-not $result.WaitForExit(120000)) {
-              $result.Kill($true)
-              throw "$File exceeded the two-minute limit"
-            }
+            # Inno can continue in a temporary child after the parent exits.
+            $result = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden
             if ($result.ExitCode -ne 0) { throw "$File failed with exit code $($result.ExitCode)" }
           }
           $options = @('/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $target + '"'))
@@ -72,8 +70,9 @@ jobs:
           if (Test-Path -LiteralPath $exe) { throw 'Uninstall left the Studio executable behind' }
           # Install the default Studio again, then exercise the plugin center's
           # verification and install API, independent of Inno's component list.
-          $pluginDir = Join-Path $target 'user-plugins'
-          $note = Join-Path $pluginDir 'vvpulse_teaching/local-note.txt'
+          $pluginDir = [IO.Path]::GetFullPath((Join-Path $target 'user-plugins'))
+          $noteRelative = 'vvpulse_teaching/local-note.txt'
+          $note = Join-Path $pluginDir $noteRelative
           try {
             Invoke-PreviewProcess $setup $options
             Invoke-PreviewProcess $exe @('--check-components')
@@ -99,12 +98,30 @@ jobs:
               Invoke-PreviewProcess $uninstall @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
             }
           }
-          if ((Get-Content -LiteralPath $note -Raw) -ne 'Keep this unrelated file') {
+          $deadline = [DateTime]::UtcNow.AddSeconds(15)
+          do {
+            $remaining = @(
+              if (Test-Path -LiteralPath $pluginDir -PathType Container) {
+                Get-ChildItem -LiteralPath $pluginDir -Recurse -File -Force | ForEach-Object {
+                  [IO.Path]::GetRelativePath($pluginDir, $_.FullName).Replace('\', '/')
+                }
+              }
+            )
+            $onlyNote = $remaining.Count -eq 1 -and $remaining[0] -ceq $noteRelative
+            if ($onlyNote -or [DateTime]::UtcNow -ge $deadline) { break }
+            Start-Sleep -Milliseconds 500
+          } while ($true)
+          Write-Host "Files left under user-plugins: $($remaining.Count)"
+          foreach ($relative in $remaining) { Write-Host "  $relative" }
+          if (-not (Test-Path -LiteralPath $note -PathType Leaf) -or
+              (Get-Content -LiteralPath $note -Raw) -cne 'Keep this unrelated file') {
             throw 'Uninstall removed or changed an unrelated file'
           }
-          $remaining = @(Get-ChildItem -LiteralPath $pluginDir -Recurse -File -Force)
-          if ($remaining.Count -ne 1 -or $remaining[0].FullName -ne $note) {
+          if (-not $onlyNote) {
             throw 'Uninstall left offline plugin files behind'
+          }
+          if (Test-Path -LiteralPath $exe) {
+            throw 'Second uninstall left the Studio executable behind'
           }
       - uses: actions/upload-artifact@v4
         with:

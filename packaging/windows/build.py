@@ -59,15 +59,21 @@ def stage_plugins(dest, work):
 
 
 def write_removal_list(dest):
-    rows = []
+    deselected = []
+    uninstall = []
     for name in PLUGINS:
         root = dest / name
         for file in sorted(root.rglob("*"), reverse=True):
             kind = "files" if file.is_file() else "dirifempty"
             relative = file.relative_to(root).as_posix().replace("/", "\\")
-            rows.append(f'Type: {kind}; Name: "{{app}}\\user-plugins\\{relative}"; '
-                        f'Components: not {name}')
-    (dest.parent / "remove-components.iss").write_text("\n".join(rows) + "\n", "ascii")
+            if any(char in relative for char in '*?{}";'):
+                raise ValueError("Unsafe character in component cleanup path")
+            entry = f'Type: {kind}; Name: "{{app}}\\user-plugins\\{relative}"'
+            deselected.append(f"{entry}; Components: not {name}")
+            uninstall.append(entry)
+    for filename, rows in (("remove-components.iss", deselected),
+                           ("uninstall-components.iss", uninstall)):
+        (dest.parent / filename).write_text("\n".join(rows) + "\n", "ascii")
 
 
 def make_icon(path):
