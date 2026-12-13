@@ -38,6 +38,8 @@ jobs:
       - name: Compile the unsigned installer
         shell: pwsh
         run: '& $env:ISCC packaging/windows/VVPulse.iss'
+      - name: Create offline plugin packages and SHA-256 checksums
+        run: python -B packaging/windows/make_components.py
       - name: Check install, component changes and uninstall on this hosted runner only
         shell: pwsh
         run: |
@@ -46,7 +48,11 @@ jobs:
           $exe = Join-Path $target 'VVPulse.exe'
           $uninstall = Join-Path $target 'unins000.exe'
           function Invoke-PreviewProcess([string] $File, [string[]] $Arguments) {
-            $result = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden
+            $result = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru -WindowStyle Hidden
+            if (-not $result.WaitForExit(120000)) {
+              $result.Kill($true)
+              throw "$File exceeded the two-minute limit"
+            }
             if ($result.ExitCode -ne 0) { throw "$File failed with exit code $($result.ExitCode)" }
           }
           $options = @('/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $target + '"'))
@@ -64,9 +70,48 @@ jobs:
             }
           }
           if (Test-Path -LiteralPath $exe) { throw 'Uninstall left the Studio executable behind' }
+          # Install the default Studio again, then exercise the plugin center's
+          # verification and install API, independent of Inno's component list.
+          $pluginDir = Join-Path $target 'user-plugins'
+          $note = Join-Path $pluginDir 'vvpulse_teaching/local-note.txt'
+          try {
+            Invoke-PreviewProcess $setup $options
+            Invoke-PreviewProcess $exe @('--check-components')
+            @'
+          import hashlib, sys
+          from pathlib import Path
+          from vvpulse.components import ComponentInstaller
+          stage = Path('dist/windows').resolve()
+          manifest = {file.relative_to(root).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+                      for root in (stage / 'components').iterdir()
+                      for file in root.rglob('*') if file.is_file()}
+          installer = ComponentInstaller(Path(sys.argv[1]).resolve(), manifest)
+          names = [installer.add(path, lambda name: True)
+                   for path in (stage / 'offline').glob('*.vvpplugin')]
+          assert sorted(names) == ['logic', 'recordings', 'simulation', 'teaching']
+          '@ | python -B - $target
+            if ($LASTEXITCODE -ne 0) { throw 'Offline component installation failed' }
+            $env:VVPULSE_BUILD_CHECK = '1'
+            Invoke-PreviewProcess $exe @('--check-preview')
+            Set-Content -LiteralPath $note -Value 'Keep this unrelated file' -NoNewline
+          } finally {
+            if (Test-Path -LiteralPath $uninstall) {
+              Invoke-PreviewProcess $uninstall @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
+            }
+          }
+          if ((Get-Content -LiteralPath $note -Raw) -ne 'Keep this unrelated file') {
+            throw 'Uninstall removed or changed an unrelated file'
+          }
+          $remaining = @(Get-ChildItem -LiteralPath $pluginDir -Recurse -File -Force)
+          if ($remaining.Count -ne 1 -or $remaining[0].FullName -ne $note) {
+            throw 'Uninstall left offline plugin files behind'
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: VVPulse-Windows-preview-${{ github.sha }}
-          path: dist/windows/installer/VVPulse-*-win-x64-setup.exe
+          path: |
+            dist/windows/installer/VVPulse-*-win-x64-setup.exe
+            dist/windows/offline/*.vvpplugin
+            dist/windows/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7

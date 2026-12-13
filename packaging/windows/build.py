@@ -107,17 +107,48 @@ def freeze(dist, work):
 
 
 def notices(host):
+    from PySide6.QtCore import qVersion
+
     folder = host / "licenses"
     folder.mkdir()
+    for source, target, checksum in (
+        (ROOT / "LICENSE", "GPL-3.0.txt",
+         "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"),
+        (ROOT / "LICENSES" / "LGPL-3.0-only.txt", "LGPL-3.0-only.txt",
+         "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"),
+    ):
+        # Standard license copies are in the repository, independent of wheel metadata.
+        normalized = source.read_bytes().replace(b"\r\n", b"\n")
+        if hashlib.sha256(normalized).hexdigest() != checksum:
+            raise ValueError(f"Unexpected standard license text: {source.name}")
+        (folder / target).write_bytes(normalized)
     shutil.copyfile(ROOT / "LICENSE", folder / "VVPulse.txt")
+    shutil.copyfile(ROOT / "THIRD-PARTY-NOTICES.md", folder / "THIRD-PARTY-NOTICES.md")
     shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", folder / "Python.txt")
-    versions = [f"Python {sys.version.split()[0]}", f"VVPulse {VERSION} GPL-3.0-or-later"]
-    for name in ("PySide6-Essentials", "shiboken6", "PyInstaller"):
-        package = metadata.distribution(name)
+    qt = qVersion()
+    versions = [f"VVPulse {VERSION} GPL-3.0-or-later", f"Python {sys.version.split()[0]}",
+                f"Qt {qt}", f"https://code.qt.io/cgit/qt/qt5.git/tree/?h=v{qt}"]
+    for name in ("PySide6-Essentials", "PySide6-Addons", "shiboken6", "PyInstaller"):
+        try:
+            package = metadata.distribution(name)
+        except metadata.PackageNotFoundError:
+            if name == "PySide6-Addons":
+                continue
+            raise
         versions.append(f"{name} {package.version}")
+        if name != "PyInstaller":
+            versions.append(f"https://code.qt.io/cgit/pyside/pyside-setup.git/tree/?h=v{package.version}")
         for file in package.files or []:
-            if ".dist-info/licenses/" in str(file):
+            if ".dist-info/licenses/" in str(file) or (
+                name == "PyInstaller" and file.name == "COPYING.txt"
+            ):
                 shutil.copyfile(file.locate(), folder / f"{name}-{file.name}")
+    if not (folder / "PyInstaller-COPYING.txt").is_file():
+        raise ValueError("Missing PyInstaller license and bootloader exception")
+    versions.append("\nBundled DLL and extension inventory (paths relative to Studio)")
+    for file in sorted((host / "_internal").rglob("*")):
+        if file.suffix.lower() in {".dll", ".pyd"} and file.is_file():
+            versions.append(file.relative_to(host).as_posix())
     (folder / "components.txt").write_text("\n".join(versions) + "\n", "utf-8")
     shutil.copyfile(ROOT / "docs" / "installation.md", folder / "installation.md")
 

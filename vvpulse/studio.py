@@ -2,6 +2,7 @@
 
 import sys
 from html import escape
+from pathlib import Path
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence
@@ -196,8 +197,14 @@ class _Plugins(QDialog):
         else:
             layout.addWidget(_label("暂无可用插件", "heading"))
         frozen = getattr(sys, "frozen", False)
-        note = _label("关闭 VVPulse，重新运行安装程序，在自定义安装中增减插件。"
-                      if frozen else "在源码根目录使用 Studio 的 Python 环境，按需安装并重启。", "note")
+        self.installer = parent.installer if frozen else None
+        if self.installer:
+            hint = "可添加与安装程序同一次构建的离线插件。移除插件请重新运行安装程序。"
+        elif frozen:
+            hint = "关闭 VVPulse，重新运行安装程序，在自定义安装中增减插件。"
+        else:
+            hint = "在源码根目录使用 Studio 的 Python 环境，按需安装并重启。"
+        note = _label(hint, "note")
         note.setWordWrap(True)
         layout.addWidget(note)
         if not frozen:
@@ -207,16 +214,46 @@ class _Plugins(QDialog):
             commands.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
             layout.addWidget(commands)
         actions = _row()
+        if self.installer:
+            actions.addWidget(_button("添加离线插件…", self.add_component))
         actions.addStretch()
         actions.addWidget(_button("关闭", self.reject))
         if parent.providers:
             actions.addWidget(_button("信任并打开", self.accept, "primary"))
         layout.addLayout(actions)
 
+    def confirm_component(self, name):
+        buttons = QMessageBox.Yes | QMessageBox.No
+        return QMessageBox.question(
+            self, "确认添加插件",
+            f"{name.title()} 已通过本次构建的文件校验。\n"
+            "是否添加到当前安装目录？重启后可在插件中心手动打开。",
+            buttons, QMessageBox.No,
+        ) == QMessageBox.Yes
+
+    def add_component(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "添加离线插件", "", "VVPulse 离线插件 (*.vvpplugin)"
+        )
+        if not path:
+            return
+        try:
+            name = self.installer.add(Path(path), self.confirm_component)
+        except (OSError, ValueError) as exc:
+            box = QMessageBox(QMessageBox.Warning, "无法添加插件", "", parent=self)
+            box.setTextFormat(Qt.PlainText)
+            box.setText(str(exc))
+            box.exec()
+            box.deleteLater()
+            return
+        if name:
+            QMessageBox.information(self, "插件已添加", f"{name.title()} 将在重启 VVPulse 后可用。")
+
 
 class MainWindow(QMainWindow):
-    def __init__(self, runtime=None, providers=None):
+    def __init__(self, runtime=None, providers=None, *, installer=None):
         super().__init__()
+        self.installer = installer
         self.setObjectName("studio")
         self.setStyleSheet(STYLE)
         self.setWindowTitle("VVPulse Studio")
@@ -435,9 +472,9 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
 
 
-def run(path=None) -> int:
+def run(path=None, *, installer=None) -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    window = MainWindow()
+    window = MainWindow(installer=installer)
     window.show()
     if path:
         window.open_project(path)

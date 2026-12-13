@@ -5,6 +5,7 @@ import runpy
 import sys
 import tempfile
 import unittest
+from importlib import metadata
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,6 +18,34 @@ launcher = runpy.run_path(str(WINDOWS / "launcher.py"))
 
 
 class InstallerTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows build environment")
+    def test_offline_notices_include_open_source_licenses_and_relative_paths(self):
+        try:
+            metadata.version("PyInstaller")
+        except metadata.PackageNotFoundError:
+            self.skipTest("PyInstaller is only required in the installer build job")
+        from PySide6.QtCore import qVersion
+
+        with tempfile.TemporaryDirectory() as tmp:
+            host = Path(tmp)
+            dll = host / "_internal" / "PySide6" / "Qt6Core.dll"
+            dll.parent.mkdir(parents=True)
+            dll.touch()
+            build["notices"](host)
+            folder = host / "licenses"
+            for file in ("Python.txt", "PyInstaller-COPYING.txt", "THIRD-PARTY-NOTICES.md"):
+                self.assertTrue((folder / file).stat().st_size)
+            self.assertEqual((folder / "LGPL-3.0-only.txt").read_text("utf-8"),
+                             (ROOT / "LICENSES/LGPL-3.0-only.txt").read_text("utf-8"))
+            self.assertEqual((folder / "GPL-3.0.txt").read_text("utf-8"),
+                             (ROOT / "LICENSE").read_text("utf-8"))
+            versions = (folder / "components.txt").read_text("utf-8")
+            self.assertIn("_internal/PySide6/Qt6Core.dll", versions)
+            self.assertNotIn(tmp, versions)
+            self.assertIn("qt5.git/tree/?h=v" + qVersion(), versions)
+            for name in ("PySide6-Essentials", "shiboken6"):
+                self.assertIn("pyside-setup.git/tree/?h=v" + metadata.version(name), versions)
+
     def test_search_paths_exclude_project_and_working_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             host = Path(tmp).resolve() / "host"

@@ -5,6 +5,8 @@ import os
 import sys
 from pathlib import Path
 
+BUILD_MANIFEST = {}  # BUILD_MANIFEST
+
 
 def search_paths(executable, bundled, paths):
     internals = Path(bundled).resolve()
@@ -23,7 +25,7 @@ def search_paths(executable, bundled, paths):
 def probe():
     # Only the staged build can execute this check. Hashes are generated from the
     # four local wheel contents, never from the installation or working directory.
-    expected = {}  # BUILD_MANIFEST
+    expected = BUILD_MANIFEST
     plugins = Path(sys.executable).resolve().parent / "user-plugins"
     files = {p.relative_to(plugins).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in plugins.rglob("*") if p.is_file()}
@@ -65,9 +67,11 @@ def launch():
         unloaded = not any(name.startswith("vvpulse_") for name in sys.modules)
         return 0 if ids == sorted(sys.argv[2:]) and unloaded else 1
 
+    from vvpulse.components import ComponentInstaller
     from vvpulse.studio import run
 
-    return run(sys.argv[1] if len(sys.argv) > 1 else None)
+    installer = ComponentInstaller(Path(sys.executable).parent, BUILD_MANIFEST) if BUILD_MANIFEST else None
+    return run(sys.argv[1] if len(sys.argv) > 1 else None, installer=installer)
 
 
 if __name__ == "__main__":

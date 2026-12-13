@@ -14,7 +14,11 @@ VVPulse 是 [VVPhmi](https://github.com/Artorias-Adon/VVVPrefect-elec-Tools) 的
 
 在 GitHub Actions 中手动运行 [Windows preview installer](.github/workflows/installer.yml)，构建成功后从本次运行的 Artifacts 下载安装包。该流程生成未签名的开发预览产物，不会创建正式发行版。
 
-默认只安装 Studio。通过「自定义安装」勾选需要的插件。以后增减插件时，关闭 Studio，重新运行同版本安装程序，保持原安装位置并调整勾选项。安装版无需另装 Python，详见[安装与构建说明](docs/installation.md)。
+默认只安装 Studio。通过「自定义安装」勾选需要的插件。安装版无需另装 Python，详见[安装与构建说明](docs/installation.md)。
+
+以后也可在 **插件中心 → 添加离线插件…** 选择与安装程序来自**同一次 Actions 构建**的 `*.vvpplugin` 文件。每个文件只含一个组件。Studio 会核对文件清单和 SHA-256，确认后写入安装目录中的 `user-plugins`。重启 Studio 后才能手动打开新插件。添加过程不会执行插件代码，也不会覆盖已有组件。
+
+如没有匹配的离线包，或需要移除插件，请关闭 Studio，重新运行同版本安装程序，保持原安装位置并勾选所有需要保留的组件。请勿混用其他构建的离线包或向安装目录执行 pip 安装。
 
 ### 从 Python 源码启动
 
@@ -31,7 +35,7 @@ python -m vvpulse
 
 ## 选择插件
 
-Windows 安装版通过安装程序选择组件。下表中的命令仅适用于源码安装，请在与 Studio 相同的 Python 环境中，从源码根目录执行。重启 Studio，点击「插件中心」，选中插件并确认信任其来源。
+下表中的命令仅适用于源码安装，请在与 Studio 相同的 Python 环境中，从源码根目录执行。重启 Studio，点击「插件中心」，选中插件并确认信任其来源。
 
 | 用途 | 安装命令 | 入口 |
 | --- | --- | --- |
