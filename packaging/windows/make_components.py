@@ -13,12 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 BUILD = runpy.run_path(str(Path(__file__).with_name("build.py")))
 STAGE = BUILD["ROOT"] / "dist" / "windows"
 VERSION = BUILD["VERSION"]
-MODULES = {
-    "teaching": {"__init__"},
-    "recordings": {"__init__", "recording", "preview"},
-    "logic": {"__init__", "__main__", "compiler", "preview"},
-    "simulation": {"__init__", "__main__", "model", "preview", "identification", "vvphmi"},
-}
+MODULES = BUILD["MODULES"]
 METADATA = {"METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", "licenses/LICENSE"}
 
 
@@ -96,9 +91,6 @@ def make_components(stage: Path = STAGE) -> None:
     _check_path(stage, directory=True)
     root = stage / "components"
     _directory(root, set(BUILD["PLUGINS"]))
-    if set(MODULES) != set(BUILD["PLUGINS"]):
-        raise ValueError("Update the offline component allowlist")
-
     bundles = {}
     expected = {}
     for name in sorted(MODULES):

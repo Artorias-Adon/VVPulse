@@ -1,6 +1,6 @@
 # VVPulse Windows 开发预览版 · 第三方声明
 
-VVPulse 及随附的四个可选插件采用 GPL-3.0-or-later。上游代码及二进制文件的版权属于各自权利人。安装目录下的 `licenses/components.txt` 记录构建环境中使用的版本、Qt 系列源码标签链接和实际打包的 DLL、Python 扩展文件相对路径。版本清单与下列说明应一并阅读。
+VVPulse 及随附的可选插件采用 GPL-3.0-or-later。上游代码及二进制文件的版权属于各自权利人。安装目录下的 `licenses/components.txt` 记录构建环境中使用的版本、Qt 系列源码标签链接和实际打包的 DLL、Python 扩展文件相对路径。版本清单与下列说明应一并阅读。
 
 ## Qt、PySide6 和 Shiboken6
 

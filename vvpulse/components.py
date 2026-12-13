@@ -14,7 +14,7 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from . import __version__
 
-_IDS = ("teaching", "simulation", "recordings", "logic")
+COMPONENT_IDS = ("teaching", "recordings", "logic", "simulation", "designer", "bridge")
 _MAX_ARCHIVE = 4 * 1024 * 1024
 _MAX_CONTENT = 8 * 1024 * 1024
 
@@ -43,8 +43,62 @@ class ComponentInstaller:
         self._files = {
             name: {key: digest for key, digest in manifest.items()
                    if key.partition("/")[0] in _roots(name)}
-            for name in _IDS
+            for name in COMPONENT_IDS
         }
+
+    def verified_ids(self) -> tuple[str, ...]:
+        """Check the whole optional import root before it can enter sys.path."""
+        _plain(self.install_dir, directory=True)
+        try:
+            _plain(self.target, directory=True)
+        except FileNotFoundError:
+            return ()
+        roots = {root: name for name in COMPONENT_IDS for root in _roots(name)}
+        present = set()
+        with os.scandir(self.target) as entries:
+            for count, entry in enumerate(entries, 1):
+                if count > 128:
+                    raise ValueError("插件目录项目过多")
+                if entry.name in roots:
+                    present.add(roots[entry.name])
+                elif entry.name.lower().endswith(".txt"):
+                    _plain(Path(entry.path), directory=False)
+                else:
+                    raise ValueError("插件目录中存在未知文件或组件版本")
+        for name in present:
+            files = self._files[name]
+            dirs = {parent.as_posix() for key in files for parent in Path(key).parents
+                    if parent != Path(".")}
+            pending = list(_roots(name))
+            seen = set()
+            size = 0
+            while pending:
+                relative = pending.pop()
+                folder = self.target / relative
+                if relative not in dirs:
+                    raise ValueError("插件不在本次构建清单中")
+                _plain(folder, directory=True)
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        key = relative + "/" + entry.name
+                        if key in dirs:
+                            pending.append(key)
+                            continue
+                        if key not in files:
+                            raise ValueError("组件含有未登记文件")
+                        path = Path(entry.path)
+                        info = _plain(path, directory=False)
+                        size += info.st_size
+                        if info.st_nlink != 1 or size > _MAX_CONTENT:
+                            raise ValueError("插件文件链接或大小异常")
+                        with path.open("rb") as stream:
+                            data = stream.read(info.st_size + 1)
+                        if len(data) != info.st_size or hashlib.sha256(data).hexdigest() != files[key]:
+                            raise ValueError("组件文件校验失败")
+                        seen.add(key)
+            if seen != files.keys():
+                raise ValueError("组件文件不完整")
+        return tuple(sorted(present))
 
     def _verify(self, path: Path) -> tuple[str, dict[str, bytes]]:
         if path.suffix.lower() != ".vvpplugin" or _plain(path, directory=False).st_size > _MAX_ARCHIVE:

@@ -63,6 +63,50 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual(entry.name, "logic")
         self.assertEqual(list(self.host.iterdir()), [self.target])
 
+    def test_startup_accepts_only_complete_untampered_subsets(self):
+        self.assertEqual(self.installer.verified_ids(), ())
+        self.target.mkdir()
+        (self.target / "note.txt").write_text("keep", encoding="ascii")
+        self.assertEqual(self.installer.verified_ids(), ())
+        self.installer.add(self.path, lambda name: True)
+        self.assertEqual(self.installer.verified_ids(), ("logic",))
+        for key in ("extra.pth", "other.py", PACKAGE + "/extra.py",
+                    DIST + "/unknown.txt", PACKAGE + "-old.dist-info"):
+            file = self.target / key
+            file.touch()
+            with self.assertRaises(ValueError):
+                self.installer.verified_ids()
+            file.unlink()
+        with patch("vvpulse.components._MAX_CONTENT", 1), self.assertRaises(ValueError):
+            self.installer.verified_ids()
+        source = self.target / CODE
+        source.write_text("changed", encoding="ascii")
+        with self.assertRaises(ValueError):
+            self.installer.verified_ids()
+        source.unlink()
+        with self.assertRaises(ValueError):
+            self.installer.verified_ids()
+        self.assertEqual((self.target / "note.txt").read_text(), "keep")
+
+    def test_frozen_view_mode_omits_tampered_plugin_root(self):
+        self.installer.add(self.path, lambda name: True)
+        bad = self.target / "untrusted.pth"
+        bad.write_text("import no_such_code", encoding="ascii")
+        launch = runpy.run_path(str(ROOT / "packaging/windows/launcher.py"))["launch"]
+        with patch.dict(launch.__globals__, BUILD_MANIFEST=MANIFEST), \
+                patch.object(sys, "executable", str(self.host / "VVPulse.exe")), \
+                patch.object(sys, "_MEIPASS", str(self.host / "_internal"), create=True), \
+                patch.object(sys, "argv", ["VVPulse", "--access", "view", "example.vvp.json"]), \
+                patch.object(sys, "path", sys.path.copy()), patch.object(sys, "dont_write_bytecode", True), \
+                patch("vvpulse.studio.run") as run:
+            launch()
+            self.assertNotIn(str(self.target), sys.path)
+            self.assertIsNone(run.call_args.kwargs["installer"])
+            self.assertIn("user-plugins", run.call_args.kwargs["startup_warning"])
+            self.assertEqual(run.call_args.kwargs["access"], "view")
+            self.assertEqual(run.call_args.args[0], "example.vvp.json")
+        self.assertTrue(bad.exists())
+
     def test_reject_unmatched_and_duplicate_members_before_prompt(self):
         link = ZipInfo(CODE)
         link.external_attr = (stat.S_IFLNK | 0o777) << 16
@@ -156,15 +200,27 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual(installer.add(self.path, lambda name: True), "logic")
 
     def test_dialog_confirmation_and_restart(self):
+        from PySide6.QtCore import QEvent
         from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
+        from shiboken6 import isValid
         from vvpulse.studio import MainWindow, _Plugins
 
         app = QApplication.instance() or QApplication([])
         window = MainWindow(providers=[], installer=self.installer)
-        self.addCleanup(window.close)
         with patch.object(sys, "frozen", True, create=True):
             dialog = _Plugins(window)
-        self.addCleanup(dialog.close)
+
+        def dispose():
+            # close() only hides widgets. This test runs without app.exec(), so
+            # destroy the parent and its modal child before Qt tears down.
+            dialog.close()
+            window.close()
+            window.deleteLater()
+            app.sendPostedEvents(window, QEvent.DeferredDelete)
+            self.assertFalse(isValid(dialog))
+            self.assertFalse(isValid(window))
+
+        self.addCleanup(dispose)
         button, = [b for b in dialog.findChildren(QPushButton) if b.text() == "添加离线插件…"]
         prompt = Mock(side_effect=[QMessageBox.No, QMessageBox.Yes])
         with patch.object(QFileDialog, "getOpenFileName", return_value=(str(self.path), "")), \

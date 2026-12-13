@@ -16,8 +16,17 @@ from . import sdk
 from .brand import icon, logo
 from .core import Project, ProjectError, Runtime
 from .diagram import Canvas, Diagram
+from .permissions import ACCESS, AccessSession
 
 MODES = {"offline": "离线", "live": "实时", "replay": "回放", "simulation": "仿真"}
+PLUGIN_USES = {
+    "teaching": "教学实验与合成数据",
+    "designer": "新建与编辑设备连接图",
+    "simulation": "电路仿真与实测对照",
+    "recordings": "查看本地录制数据",
+    "logic": "编译与计算逻辑图",
+    "bridge": "读取本机 VVPhmi 快照",
+}
 
 STYLE = """
 QWidget#studio, QDialog#plugins { background: #ffffff; }
@@ -48,7 +57,7 @@ QComboBox, QListWidget {
     border-radius: 5px; padding: 6px; selection-background-color: #d7f3ee;
     selection-color: #00675f;
 }
-QListWidget::item {padding: 8px;}
+QListWidget::item {padding: 5px;}
 QComboBox QAbstractItemView {background: white; color: #183650;}
 QListView#signals {background: white; border: none;}
 """
@@ -169,73 +178,172 @@ class _SignalDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-class _Plugins(QDialog):
+def _commands(names):
+    commands = _label("\n".join(f"python -m pip install ./plugins/{name}" for name in names), "command")
+    commands.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+    return commands
+
+
+class _Permissions(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
+        self.setWindowTitle("VVPulse 会话权限")
+        self.setObjectName("plugins")
+        self.setMinimumWidth(518)
+        self.session = parent.access
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+        heading = _row()
+        heading.addWidget(_label("会话权限", "title"))
+        heading.addStretch()
+        heading.addWidget(_label("当前 · " + ACCESS[self.session.mode], "heading"))
+        layout.addLayout(heading)
+        layout.addWidget(_label(
+            "工程模式　　允许安装插件，每次打开前确认来源\n"
+            "离线分析　　仅可使用已核验的教学、录制、仿真和逻辑插件\n"
+            "只看工程　　可打开工程、查看节点数据，停用所有插件", "note"))
+        layout.addWidget(_label("本次会话只能收紧权限。放宽需要重启，已有读数仍可查看。", "warning"))
+        layout.addWidget(_label("最近操作  ·  仅保留在本次会话", "heading"))
+        history = QListWidget()
+        history.setFixedHeight(106)
+        for event in reversed(self.session.history):
+            history.addItem(f"{event.time}     {event.result}     {event.action}   ·   {event.target}")
+        layout.addWidget(history)
+        row = _row()
+        self.choice = QComboBox()
+        self.choice.setAccessibleName("会话权限")
+        levels = list(ACCESS)
+        for mode in levels[levels.index(self.session.mode):]:
+            self.choice.addItem(ACCESS[mode], mode)
+        self.choice.setEnabled(self.choice.count() > 1)
+        row.addWidget(self.choice, 1)
+        row.addWidget(_button("关闭", self.reject))
+        submit = _button("收紧权限", self.confirm, "primary")
+        submit.setEnabled(False)
+        self.choice.currentIndexChanged.connect(lambda index: submit.setEnabled(index > 0))
+        row.addWidget(submit)
+        layout.addLayout(row)
+
+    def confirm(self):
+        selected = self.choice.currentData()
+        if QMessageBox.question(
+            self, "确认收紧权限", f"切换到「{ACCESS[selected]}」？本次会话不能恢复原权限。",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes:
+            self.session.tighten(selected)
+            self.accept()
+
+
+class _Plugins(QDialog):
+    def __init__(self, parent, *, designer=False):
+        super().__init__(parent)
+        self.access = parent.access
+        candidates = [p for p in parent.providers if not designer or p.id == "designer"]
+        order = {name: index for index, name in enumerate(PLUGIN_USES)}
+        self.providers = sorted(
+            (p for p in candidates if self.access.permits("plugin", p)),
+            key=lambda item: order.get(item.id, len(order)),
+        )
+        can_install = self.access.permits("install")
         self.setWindowTitle("VVPulse 插件中心")
         self.setObjectName("plugins")
-        self.setMinimumWidth(480)
+        self.setMinimumWidth(510)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
-        layout.addWidget(_label("插件中心", "title"))
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+        heading = _row()
+        heading.addWidget(_label("新建工程" if designer else "插件中心", "title"))
+        heading.addStretch()
+        heading.addWidget(_label(ACCESS[self.access.mode], "note"))
+        layout.addLayout(heading)
         if parent.discovery_error:
             warning = _label(parent.discovery_error, "warning")
             warning.setWordWrap(True)
             layout.addWidget(warning)
-        if parent.providers:
-            self.choices = QListWidget()
-            for provider in parent.providers:
-                self.choices.addItem(f"{provider.title}    ·    {provider.id}")
+        if self.providers:
+            self.choices = QListWidget(self)
+            for provider in self.providers:
+                use = PLUGIN_USES.get(provider.id)
+                title = provider.title if provider.title.casefold() == provider.id.casefold() else (
+                    f"{provider.title}  /  {provider.id}")
+                self.choices.addItem(f"{use}    ·    {title}" if use else title)
             self.choices.setCurrentRow(0)
-            self.choices.setMaximumHeight(160)
+            self.choices.ensurePolished()
+            rows = min(6, len(self.providers))
+            self.choices.setFixedHeight(min(218, rows * max(30, self.choices.sizeHintForRow(0)) + 16))
             layout.addWidget(self.choices)
             warning = _label("插件将以当前用户权限运行。请确认你信任该插件的来源。"
-                             "打开新工作台后，当前工程和内存中的采样将被替换。", "warning")
+                             + ("打开新工作台后，当前工程和内存中的采样将被替换。"
+                                if parent.runtime else ""), "warning")
             warning.setWordWrap(True)
             layout.addWidget(warning)
         else:
-            layout.addWidget(_label("暂无可用插件", "heading"))
+            empty = "请先安装 Designer 工程设计器" if designer else "暂无可用插件"
+            layout.addWidget(_label(empty if can_install else "当前权限下没有可用插件", "heading"))
         frozen = getattr(sys, "frozen", False)
-        self.installer = parent.installer if frozen else None
-        if self.installer:
+        self.installer = parent.installer if frozen and can_install else None
+        if not can_install:
+            hint = "本次会话不允许安装插件或编辑工程。仅列出符合当前权限的插件。"
+        elif self.installer:
             hint = "可添加与安装程序同一次构建的离线插件。移除插件请重新运行安装程序。"
         elif frozen:
             hint = "关闭 VVPulse，重新运行安装程序，在自定义安装中增减插件。"
         else:
             hint = "在源码根目录使用 Studio 的 Python 环境，按需安装并重启。"
-        note = _label(hint, "note")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        if not frozen:
-            commands = _label("\n".join(f"python -m pip install ./plugins/{name}"
-                                        for name in ("teaching", "simulation", "recordings", "logic")),
-                              "command")
-            commands.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
-            layout.addWidget(commands)
+        if not self.providers or (frozen and not designer) or not can_install:
+            note = _label(hint, "note")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+        if can_install and not frozen and not self.providers:
+            layout.addWidget(_commands(("designer",) if designer else PLUGIN_USES))
         actions = _row()
         if self.installer:
             actions.addWidget(_button("添加离线插件…", self.add_component))
+        elif can_install and not frozen and self.providers and not designer:
+            actions.addWidget(_button("安装说明", self.install_help))
         actions.addStretch()
         actions.addWidget(_button("关闭", self.reject))
-        if parent.providers:
+        if self.providers:
             actions.addWidget(_button("信任并打开", self.accept, "primary"))
         layout.addLayout(actions)
 
+    def install_help(self):
+        help_box = QDialog(self)
+        help_box.setObjectName("plugins")
+        help_box.setWindowTitle("安装可选插件")
+        layout = QVBoxLayout(help_box)
+        layout.addWidget(_label("在源码根目录使用 Studio 的 Python 环境，按需安装并重启。", "note"))
+        layout.addWidget(_commands(PLUGIN_USES))
+        layout.addWidget(_button("关闭", help_box.reject), 0, Qt.AlignRight)
+        help_box.exec()
+        help_box.deleteLater()
+
     def confirm_component(self, name):
+        if not self.access.permits("install"):
+            return self.access.audit("install")
         buttons = QMessageBox.Yes | QMessageBox.No
-        return QMessageBox.question(
+        confirmed = QMessageBox.question(
             self, "确认添加插件",
             f"{name.title()} 已通过本次构建的文件校验。\n"
             "是否添加到当前安装目录？重启后可在插件中心手动打开。",
             buttons, QMessageBox.No,
         ) == QMessageBox.Yes
+        return self.access.audit("install", cancelled=not confirmed)
 
     def add_component(self):
+        if not self.access.permits("install"):
+            self.access.audit("install")
+            return
+        if self.installer is None:
+            return
         path, _ = QFileDialog.getOpenFileName(
             self, "添加离线插件", "", "VVPulse 离线插件 (*.vvpplugin)"
         )
         if not path:
+            return
+        if not self.access.permits("install"):
+            self.access.audit("install")
             return
         try:
             name = self.installer.add(Path(path), self.confirm_component)
@@ -250,9 +358,21 @@ class _Plugins(QDialog):
             QMessageBox.information(self, "插件已添加", f"{name.title()} 将在重启 VVPulse 后可用。")
 
 
+class _ProjectName(QLabel):
+    def resizeEvent(self, event):
+        self.setText(self.fontMetrics().elidedText(self.full_name, Qt.ElideRight, self.width()))
+        super().resizeEvent(event)
+
+    def display(self, name):
+        self.full_name = name
+        self.setToolTip(escape(name))
+        self.setText(self.fontMetrics().elidedText(name, Qt.ElideRight, self.width()))
+
+
 class MainWindow(QMainWindow):
-    def __init__(self, runtime=None, providers=None, *, installer=None):
+    def __init__(self, runtime=None, providers=None, *, installer=None, access="engineering"):
         super().__init__()
+        self.access = AccessSession(access)
         self.installer = installer
         self.setObjectName("studio")
         self.setStyleSheet(STYLE)
@@ -262,7 +382,8 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(830, 500)
         self.discovery_error = ""
         try:
-            self.providers = tuple(sdk.discover() if providers is None else providers)
+            self.providers = () if access == "view" else tuple(
+                sdk.discover() if providers is None else providers)
         except sdk.PluginError as exc:
             self.providers = ()
             self.discovery_error = str(exc)
@@ -278,6 +399,7 @@ class MainWindow(QMainWindow):
         self.layout_body.addWidget(self.content, 1)
         if runtime is not None:
             self.set_runtime(runtime)
+        self._access_state()
 
     def _header(self):
         bar = QWidget()
@@ -289,7 +411,10 @@ class MainWindow(QMainWindow):
         row.addWidget(mark)
         row.addWidget(_label("VVPulse", "wordmark"))
         row.addWidget(_label("STUDIO   2.0", "tag"))
-        self.project_name = _label("", "tag")
+        self.project_name = _ProjectName()
+        self.project_name.setObjectName("tag")
+        self.project_name.setTextFormat(Qt.PlainText)
+        self.project_name.display("")
         self.project_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         row.addSpacing(12)
         row.addWidget(self.project_name, 1)
@@ -300,7 +425,10 @@ class MainWindow(QMainWindow):
         self.open_button.setShortcut(QKeySequence.Open)
         self.open_button.setToolTip(QKeySequence(QKeySequence.Open).toString(QKeySequence.NativeText))
         row.addWidget(self.open_button)
-        row.addWidget(_button("插件中心", self.open_plugins, "dark", "plugins"))
+        self.plugins_button = _button("插件中心", self.open_plugins, "dark", "plugins")
+        row.addWidget(self.plugins_button)
+        self.access_button = _button("权限", self.permissions, "dark")
+        row.addWidget(self.access_button)
         return bar
 
     def _welcome(self):
@@ -317,11 +445,29 @@ class MainWindow(QMainWindow):
         buttons = _row()
         buttons.addStretch()
         buttons.addWidget(_button("打开工程", self.open_project, "primary", "open"))
-        buttons.addWidget(_button("从插件开始", self.open_plugins, "", "plugins"))
+        self.new_button = _button("新建工程", lambda: self.open_plugins(designer=True), "", "plus")
+        self.new_button.setShortcut(QKeySequence.New)
+        self.new_button.setToolTip("使用 Designer 插件新建空白工程")
+        buttons.addWidget(self.new_button)
+        self.start_button = _button("从插件开始", self.open_plugins, "", "plugins")
+        buttons.addWidget(self.start_button)
         buttons.addStretch()
         layout.addLayout(buttons)
         layout.addStretch()
         return canvas
+
+    def _access_state(self):
+        self.access_button.setText("权限 · " + ACCESS[self.access.mode])
+        self.plugins_button.setVisible(self.access.mode != "view")
+        if self.runtime is None:
+            self.new_button.setVisible(self.access.permits("new"))
+            self.start_button.setVisible(self.access.mode != "view")
+
+    def permissions(self):
+        dialog = _Permissions(self)
+        dialog.exec()
+        self._access_state()
+        dialog.deleteLater()
 
     def _workspace(self, runtime):
         widget = QWidget()
@@ -412,8 +558,7 @@ class MainWindow(QMainWindow):
         self.content = workspace
         self.runtime = runtime
         self.node_id = None
-        self.project_name.setText(runtime.project.name)
-        self.project_name.setToolTip(escape(runtime.project.name))
+        self.project_name.display(runtime.project.name)
         self.mode.setText(MODES[runtime.mode])
         self.mode.show()
         self.setWindowTitle(f"{runtime.project.name} · VVPulse Studio")
@@ -459,23 +604,44 @@ class MainWindow(QMainWindow):
             except (OSError, ProjectError) as exc:
                 self._warning("无法打开工程", exc)
 
-    def open_plugins(self):
-        dialog = _Plugins(self)
-        if dialog.exec() == QDialog.Accepted and self.providers:
-            provider = self.providers[dialog.choices.currentRow()]
-            try:
-                runtime = provider.open(self)
-                if runtime is not None:
-                    self.set_runtime(runtime)
-            except Exception as exc:
-                self._warning("插件打开失败", f"{provider.title}\n{exc}")
+    def _open_provider(self, provider):
+        if not self.access.permits("plugin", provider):
+            self.access.audit("plugin", provider)
+            return
+        if type(provider) is not sdk.Plugin:
+            # Directly injected providers have no SDK wrapper.
+            if not self.access.audit("plugin", provider):
+                return
+        try:
+            runtime = provider.open(self)
+            if runtime is not None:
+                self.set_runtime(runtime)
+        except Exception as exc:
+            self._warning("插件打开失败", f"{provider.title}\n{exc}")
+
+    def open_plugins(self, *, designer=False):
+        if designer and not self.access.audit("new"):
+            return
+        if self.access.mode == "view":
+            self.access.audit("plugin")
+            return
+        dialog = _Plugins(self, designer=designer)
+        result = dialog.exec()
+        if dialog.providers and dialog.choices.currentRow() >= 0:
+            selected = dialog.providers[dialog.choices.currentRow()]
+            if result == QDialog.Accepted:
+                self._open_provider(selected)
+            else:
+                self.access.audit("plugin", selected, cancelled=True)
         dialog.deleteLater()
 
 
-def run(path=None, *, installer=None) -> int:
+def run(path=None, *, installer=None, access="engineering", startup_warning="") -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    window = MainWindow(installer=installer)
+    window = MainWindow(providers=[] if startup_warning else None, installer=installer, access=access)
     window.show()
+    if startup_warning:
+        window._warning("离线插件已停用", startup_warning)
     if path:
         window.open_project(path)
     return app.exec()

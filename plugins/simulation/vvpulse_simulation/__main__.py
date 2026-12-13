@@ -1,4 +1,4 @@
-"""Manual local CSV conversion and headless RC identification."""
+"""Manual local CSV conversion and headless RC and circuit analyses."""
 
 import argparse
 import json
@@ -21,9 +21,35 @@ def main(argv=None) -> int:
     legacy.add_argument("destination", type=Path, help="New measurement CSV, never overwritten")
     for option in ("--input-column", "--measured-column"):
         legacy.add_argument(option, required=True, help="1-based absolute column number (time is 1)")
-    for command in (identify, legacy):
+    circuit = commands.add_parser("circuit", allow_abbrev=False)
+    circuit.add_argument("model", type=Path, help="Circuit JSON")
+    circuit.add_argument("record", type=Path, help="Local drive and measurement CSV")
+    circuit.add_argument("--output", type=Path, help="New trace CSV, never overwritten")
+    for command in (identify, legacy, circuit):
         command.add_argument("--json", action="store_true", help="Print one JSON object")
     args = parser.parse_args(argv)
+    if args.command == "circuit":
+        from .circuit import load_circuit
+        from .circuit_io import analyze
+
+        try:
+            if args.output is not None and args.output.suffix.lower() != ".csv":
+                raise ValueError("导出目标应为新的 CSV 文件")
+            analysis = analyze(load_circuit(args.model), args.record)
+            if args.output is not None:
+                analysis.export(args.output)
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, FileExistsError):
+                message = "导出目标已存在，请选择新文件名"
+            elif isinstance(exc, OSError):
+                message = "无法读写本地文件，请检查路径和权限"
+            else:
+                message = str(exc)
+            print(json.dumps({"ok": False, "error": message}) if args.json else message)
+            return 1
+        print(json.dumps({"ok": True, **analysis.summary()}, ensure_ascii=args.json,
+                         indent=None if args.json else 2, allow_nan=False))
+        return 0
     if args.command == "import-vvphmi":
         try:
             try:

@@ -29,7 +29,9 @@ Name: "custom"; Description: "Custom installation"; Flags: iscustom
 [Components]
 Name: "studio"; Description: "VVPulse Studio"; Types: studio full custom; Flags: fixed
 Name: "teaching"; Description: "Teaching - synthetic signal bench"; Types: full
-Name: "simulation"; Description: "Simulation - RC analysis"; Types: full
+Name: "simulation"; Description: "Simulation - RC and circuit analysis"; Types: full
+Name: "designer"; Description: "Designer - visual project editor"; Types: full
+Name: "bridge"; Description: "Bridge - local read-only VVPhmi snapshots"; Types: full
 Name: "recordings"; Description: "Recordings - offline signal viewer"; Types: full
 Name: "logic"; Description: "Logic - dataflow compiler"; Types: full
 
@@ -49,6 +51,8 @@ Source: "{#Stage}\components\teaching\*"; DestDir: "{app}\user-plugins"; Compone
 Source: "{#Stage}\components\simulation\*"; DestDir: "{app}\user-plugins"; Components: simulation; Flags: ignoreversion recursesubdirs
 Source: "{#Stage}\components\recordings\*"; DestDir: "{app}\user-plugins"; Components: recordings; Flags: ignoreversion recursesubdirs
 Source: "{#Stage}\components\logic\*"; DestDir: "{app}\user-plugins"; Components: logic; Flags: ignoreversion recursesubdirs
+Source: "{#Stage}\components\designer\*"; DestDir: "{app}\user-plugins"; Components: designer; Flags: ignoreversion recursesubdirs
+Source: "{#Stage}\components\bridge\*"; DestDir: "{app}\user-plugins"; Components: bridge; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{userprograms}\VVPulse Studio Preview"; Filename: "{app}\VVPulse.exe"; WorkingDir: "{app}"

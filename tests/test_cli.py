@@ -69,3 +69,7 @@ class CliTests(unittest.TestCase):
             studio.run.assert_called_once_with(None)
             self.assertEqual(main([str(self.path)]), 0)
             studio.run.assert_called_with(str(self.path))
+            self.assertEqual(main(["open", "--access", "view", str(self.path)]), 0)
+            studio.run.assert_called_with(str(self.path), access="view", installer=None)
+            self.assertEqual(main(["--access=offline"]), 0)
+            studio.run.assert_called_with(None, access="offline", installer=None)

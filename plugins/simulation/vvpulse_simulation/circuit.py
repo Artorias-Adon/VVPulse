@@ -1,0 +1,418 @@
+"""Small linear circuits, explicit initial conditions and sampled independent sources."""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import CancelledError
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from threading import Event
+
+from .model import MAX_ROWS
+
+SCHEMA = "vvpulse.circuit/1"
+MAX_NODES = 32
+MAX_ELEMENTS = 64
+MAX_PROBES = 16
+MAX_FILE_BYTES = 1024 * 1024
+LU_CACHE_SIZE = 12
+
+
+@dataclass(frozen=True, slots=True)
+class Element:
+    id: str
+    kind: str
+    p: str
+    n: str
+    value: float | None = None
+    channel: str | None = None
+    initial: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class Probe:
+    id: str
+    kind: str
+    p: str | None = None
+    n: str | None = None
+    element: str | None = None
+
+    @property
+    def unit(self) -> str:
+        return "V" if self.kind == "voltage" else "A"
+
+
+@dataclass(frozen=True, slots=True)
+class Circuit:
+    name: str
+    ground: str
+    nodes: tuple[str, ...]
+    elements: tuple[Element, ...]
+    probes: tuple[Probe, ...]
+
+    @property
+    def channels(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(e.channel for e in self.elements if e.channel is not None))
+
+
+@dataclass(frozen=True, slots=True)
+class Trace:
+    times_ns: tuple[int, ...]
+    values: dict[str, tuple[float, ...]]
+    errors: dict[str, tuple[float, ...]]
+    rmse: dict[str, float]
+
+
+def _id(value: object) -> str:
+    if (not isinstance(value, str) or not 1 <= len(value) <= 64
+            or value[0] in ".-" or not all(c.isalnum() or c in "_.-" for c in value)):
+        raise ValueError("ID 需要 1 至 64 个字母、数字、下划线、点或短横线，首字符不能为点或短横线")
+    return value
+
+
+def _number(value: object, label: str) -> float:
+    if type(value) in (int, float):
+        try:
+            if math.isfinite(value):
+                return float(value)
+        except OverflowError:
+            pass
+    raise ValueError(f"{label} 需要有限数值")
+
+
+def _records(obj: object, field: str, maximum: int):
+    if not isinstance(obj, list) or not 1 <= len(obj) <= maximum:
+        raise ValueError(f"{field} 需要 1 至 {maximum} 项")
+    seen = set()
+    for row in obj:
+        if not isinstance(row, dict):
+            raise ValueError(f"{field} 需要对象数组")
+        key = _id(row.get("id"))
+        if key in seen:
+            raise ValueError(f"{field} 的 ID {key} 重复")
+        seen.add(key)
+        yield key, row
+
+
+def _terminals(row: dict, nodes: tuple[str, ...]) -> tuple[str, str]:
+    p, n = _id(row.get("p")), _id(row.get("n"))
+    if p == n or p not in nodes or n not in nodes:
+        raise ValueError(f"{row['id']} 必须连接两个不同的已定义节点")
+    return p, n
+
+
+def _element(key: str, row: dict, nodes: tuple[str, ...]) -> Element:
+    p, n = _terminals(row, nodes)
+    kind = row.get("kind")
+    base = {"id", "kind", "p", "n"}
+    if kind in ("V", "I"):
+        if row.keys() == base | {"channel"}:
+            channel = _id(row["channel"])
+            if channel == "time_s" or channel.startswith("measured_"):
+                raise ValueError(f"通道 {channel} 使用了保留列名")
+            return Element(key, kind, p, n, channel=channel)
+        if row.keys() == base | {"value"}:
+            return Element(key, kind, p, n, value=_number(row["value"], key))
+        raise ValueError(f"源 {key} 必须且只能指定 value 或 channel")
+    if kind not in ("R", "L", "C"):
+        raise ValueError(f"元件 {key} 的类型不支持")
+    fields = base | {"value"}
+    if kind in ("L", "C") and "initial" in row:
+        fields.add("initial")
+    if row.keys() != fields:
+        raise ValueError(f"元件 {key} 的字段不正确")
+    value = _number(row["value"], key)
+    if value <= 0:
+        raise ValueError(f"元件 {key} 的参数必须为正数")
+    return Element(key, kind, p, n, value=value, initial=_number(row.get("initial", 0), key))
+
+
+def _check_topology(circuit: Circuit) -> None:
+    # At the initial instant V and C prescribe voltage, I and L prescribe current.
+    groups = {node: node for node in circuit.nodes}
+
+    def join(e: Element) -> bool:
+        left, right = groups[e.p], groups[e.n]
+        if left == right:
+            return False
+        for node, group in groups.items():
+            if group == right:
+                groups[node] = left
+        return True
+
+    for e in circuit.elements:
+        if e.kind in ("C", "V") and not join(e):
+            raise ValueError(f"初始电路奇异，元件 {e.id} 闭合了电容或电压源构成的电压约束回路")
+    for e in circuit.elements:
+        if e.kind == "R":
+            join(e)
+    floating = [node for node, group in groups.items() if group != groups[circuit.ground]]
+    if floating:
+        raise ValueError(f"初始电路奇异，节点 {', '.join(floating)} 悬空或只通过电流源、电感与参考地相连")
+
+
+def compile_circuit(obj: object) -> Circuit:
+    """Validate a decoded circuit, including solvability at its initial instant."""
+    if not isinstance(obj, dict) or obj.get("schema") != SCHEMA:
+        raise ValueError(f"电路格式应为 {SCHEMA}")
+    if obj.keys() != {"schema", "name", "ground", "nodes", "elements", "probes"}:
+        raise ValueError("电路字段缺失或包含未知字段")
+    name = obj["name"]
+    if not isinstance(name, str) or not name.strip() or not name.isprintable() or len(name) > 128:
+        raise ValueError("电路名称需要 1 至 128 个可打印字符")
+    if not isinstance(obj["nodes"], list) or not 2 <= len(obj["nodes"]) <= MAX_NODES:
+        raise ValueError(f"电路需要 2 至 {MAX_NODES} 个节点，含参考地")
+    nodes = tuple(map(_id, obj["nodes"]))
+    ground = _id(obj["ground"])
+    if ground not in nodes or len(set(nodes)) != len(nodes):
+        raise ValueError("节点 ID 必须唯一，且包含参考地")
+    elements = tuple(_element(key, row, nodes)
+                     for key, row in _records(obj["elements"], "elements", MAX_ELEMENTS))
+    branches = {e.id for e in elements}
+    probes = []
+    for key, row in _records(obj["probes"], "probes", MAX_PROBES):
+        if row.get("kind") == "voltage" and row.keys() == {"id", "kind", "p", "n"}:
+            probes.append(Probe(key, "voltage", *_terminals(row, nodes)))
+        elif row.get("kind") == "current" and row.keys() == {"id", "kind", "element"}:
+            element = _id(row["element"])
+            if element not in branches:
+                raise ValueError(f"电流探针 {key} 引用了未知元件")
+            probes.append(Probe(key, "current", element=element))
+        else:
+            raise ValueError(f"探针 {key} 的类型或字段不正确")
+    circuit = Circuit(name, ground, nodes, elements, tuple(probes))
+    _check_topology(circuit)
+    _plan(circuit)
+    return circuit
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("电路 JSON 字段重复")
+    return result
+
+
+def load_circuit(path: str | Path) -> Circuit:
+    with Path(path).open("rb") as stream:
+        data = stream.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError("电路文件超过 1 MiB")
+    try:
+        return compile_circuit(json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique))
+    except RecursionError as exc:
+        raise ValueError("电路 JSON 嵌套过深") from exc
+
+
+_SINGULAR = "电路矩阵奇异或病态，请检查悬空节点、电压约束回路、电流源割集和参数量级"
+
+
+class _LU:
+    """Equilibrate rows and columns, factor with partial pivoting, reuse triangular solves."""
+
+    def __init__(self, matrix: list[list[float]]):
+        size = len(matrix)
+        scales = [max(map(abs, row)) for row in matrix]
+        if not all(scale > 0 and math.isfinite(scale) for scale in scales):
+            raise ValueError(_SINGULAR)
+        a = [[value / scale for value in row] for scale, row in zip(scales, matrix)]
+        self.columns = [max(map(abs, column)) for column in zip(*a)]
+        if not all(self.columns):
+            raise ValueError(_SINGULAR)
+        for row in a:
+            for j, scale in enumerate(self.columns):
+                row[j] /= scale
+        order = list(range(size))
+        for k in range(size):
+            pivot = max(range(k, size), key=lambda i: abs(a[i][k]))
+            a[k], a[pivot] = a[pivot], a[k]
+            order[k], order[pivot] = order[pivot], order[k]
+            if abs(a[k][k]) <= 1e-13:
+                raise ValueError(_SINGULAR)
+            upper = [(j, a[k][j]) for j in range(k + 1, size) if a[k][j]]
+            for i in range(k + 1, size):
+                row = a[i]
+                if row[k]:
+                    row[k] /= a[k][k]
+                    for j, value in upper:
+                        row[j] -= row[k] * value
+        self.rows = [(i, scales[i]) for i in order]
+        self.lower = [[(j, row[j]) for j in range(i) if row[j]] for i, row in enumerate(a)]
+        self.upper = [
+            (i, a[i][i], [(j, a[i][j]) for j in range(i + 1, size) if a[i][j]])
+            for i in reversed(range(size))
+        ]
+
+    def solve(self, rhs: list[float]) -> list[float]:
+        result = [rhs[i] / scale for i, scale in self.rows]
+        for i, terms in enumerate(self.lower):
+            value = result[i]
+            for j, coefficient in terms:
+                value -= coefficient * result[j]
+            result[i] = value
+        for i, diagonal, terms in self.upper:
+            value = result[i]
+            for j, coefficient in terms:
+                value -= coefficient * result[j]
+            result[i] = value / diagonal
+        for i, scale in enumerate(self.columns):
+            result[i] /= scale
+        if not all(map(math.isfinite, result)):
+            raise ValueError("电路解超出有限数范围，请检查单位、参数和时间步长")
+        result.append(0.0)  # Index -1 always means the explicit reference node.
+        return result
+
+
+class _Plan:
+    """Extended MNA with branch currents as unknowns, including capacitor currents."""
+
+    def __init__(self, circuit: Circuit):
+        voltages = [node for node in circuit.nodes if node != circuit.ground]
+        nodes = {node: i for i, node in enumerate(voltages)}
+        nodes[circuit.ground] = -1
+        branches = {e.id: i for i, e in enumerate(circuit.elements, start=len(voltages))}
+        size = len(voltages) + len(branches)
+        a = [[0.0] * size for _ in range(size)]
+        rhs = [0.0] * size
+        self.dynamic = []
+        self.inputs = []
+        self.states = []
+        for e in circuit.elements:
+            i = branches[e.id]
+            p, n = nodes[e.p], nodes[e.n]
+            # KCL at every non-reference node. Positive current flows p -> n.
+            for node, sign in ((p, 1.0), (n, -1.0)):
+                if node != -1:
+                    a[node][i] = sign
+                    if e.kind in ("R", "V", "C"):
+                        a[i][node] = sign
+                    elif e.kind == "L":
+                        self.dynamic.append((i, node, -sign, e.value))
+            if e.kind in ("L", "I"):
+                a[i][i] = 1.0
+            if e.kind == "R":
+                a[i][i] = -e.value
+            elif e.kind in ("V", "I"):
+                if e.channel is None:
+                    rhs[i] = e.value
+                else:
+                    self.inputs.append((i, e.channel))
+            elif e.kind in ("C", "L"):
+                rhs[i] = e.initial
+                self.states.append((i, p, n) if e.kind == "C" else (i, i, -1))
+                if e.kind == "C":
+                    self.dynamic.append((i, i, -1.0, e.value))
+        self.outputs = [
+            (probe.id, nodes[probe.p], nodes[probe.n]) if probe.kind == "voltage"
+            else (probe.id, branches[probe.element], -1)
+            for probe in circuit.probes
+        ]
+        self.matrix = a
+        self.rhs = rhs
+        # At dt = 0, each C fixes its voltage and each L fixes its current.
+        self.initial = _LU(a)
+
+    def factor(self, interval_ns: int) -> _LU:
+        dt = interval_ns / 1_000_000_000
+        matrix = [row.copy() for row in self.matrix]
+        for i, j, sign, parameter in self.dynamic:
+            coefficient = sign * dt / parameter
+            if not coefficient or not math.isfinite(coefficient):
+                raise ValueError("步长与储能元件参数的比值超出有效范围")
+            matrix[i][j] = coefficient
+        return _LU(matrix)
+
+
+@lru_cache(maxsize=4)
+def _plan(circuit: Circuit) -> _Plan:
+    # Cached plans contain no time series, solver history or external callbacks.
+    return _Plan(circuit)
+
+
+def _columns(data, keys, count, *, exact):
+    if data is None:
+        data = {}
+    if not isinstance(data, Mapping) or not set(data).issubset(keys) or (exact and set(data) != keys):
+        raise ValueError("驱动列须与电路通道一致，实测列须使用已定义探针 ID")
+    result = dict(data)
+    for series in result.values():
+        if (not isinstance(series, Sequence) or isinstance(series, (str, bytes, bytearray))
+                or len(series) != count):
+            raise ValueError("各列必须是与采样时间等长的数值序列")
+    return result
+
+
+def simulate(
+    circuit: Circuit,
+    times_ns: Sequence[int],
+    drives: Mapping[str, Sequence[float]] | None = None,
+    *,
+    measured: Mapping[str, Sequence[float]] | None = None,
+    cancel: Event | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> Trace:
+    """Hold each left sample for one BE step. Observe the right limit at source changes."""
+    if not isinstance(circuit, Circuit):
+        raise ValueError("请先编译电路")
+    if not isinstance(times_ns, Sequence) or not 2 <= len(times_ns) <= MAX_ROWS:
+        raise ValueError(f"需要 2 至 {MAX_ROWS} 个采样点")
+    if cancel is not None and cancel.is_set():
+        raise CancelledError()
+    times = tuple(times_ns)
+    count = len(times)
+    previous = -1
+    for t in times:
+        if type(t) is not int or not previous < t <= 2**63 - 1:
+            raise ValueError("采样时间必须是严格递增的非负 64 位有符号整数纳秒")
+        previous = t
+    inputs = _columns(drives, set(circuit.channels), count, exact=True)
+    outputs = {probe.id: [] for probe in circuit.probes}
+    observed = _columns(measured, set(outputs), count, exact=False)
+    errors = {key: [] for key in observed}
+    rmse = {key: 0.0 for key in observed}
+    root_count = math.sqrt(count)
+    plan = _plan(circuit)
+    factor = lru_cache(maxsize=LU_CACHE_SIZE)(plan.factor)
+    rhs = plan.rhs.copy()
+    drive_slots = [(slot, inputs[key], key) for slot, key in plan.inputs]
+    solution = None
+    if progress:
+        progress(0, count)
+    for index, t in enumerate(times):
+        if cancel is not None and cancel.is_set():
+            raise CancelledError()
+        if index and plan.dynamic:
+            # RHS still contains the preceding sources and storage states.
+            solution = factor(t - times[index - 1]).solve(rhs)
+            for slot, p, n in plan.states:
+                rhs[slot] = solution[p] - solution[n]
+                if not math.isfinite(rhs[slot]):
+                    raise ValueError("储能状态超出有限数范围")
+        changed = False
+        for slot, series, key in drive_slots:
+            sample = _number(series[index], key)
+            changed |= rhs[slot] != sample
+            rhs[slot] = sample
+        if solution is None or changed:
+            # Recompute algebraic variables without advancing capacitor V or inductor I.
+            solution = plan.initial.solve(rhs)
+        for key, p, n in plan.outputs:
+            value = solution[p] - solution[n]
+            if not math.isfinite(value):
+                raise ValueError(f"探针 {key} 的输出超出有限范围")
+            outputs[key].append(value)
+        for key, series in observed.items():
+            error = outputs[key][-1] - _number(series[index], key)
+            errors[key].append(error)
+            rmse[key] = math.hypot(rmse[key], error / root_count)
+            if not math.isfinite(rmse[key]):
+                raise ValueError(f"探针 {key} 的误差超出有限范围")
+        if progress and ((index + 1) % 128 == 0 or index + 1 == count):
+            progress(index + 1, count)
+    if cancel is not None and cancel.is_set():
+        raise CancelledError()
+    return Trace(times, {k: tuple(v) for k, v in outputs.items()},
+                 {k: tuple(v) for k, v in errors.items()}, rmse)

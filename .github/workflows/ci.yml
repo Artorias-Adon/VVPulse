@@ -20,8 +20,10 @@ jobs:
         python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - name: Run without site packages
@@ -36,12 +38,20 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Build the host and independent provider wheels
-        run: python -m pip wheel --no-deps --wheel-dir dist . ./plugins/teaching ./plugins/simulation ./plugins/recordings ./plugins/logic
+        run: |
+          python - <<'PY'
+          import subprocess, sys
+          from vvpulse.components import COMPONENT_IDS
+          subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", "dist",
+                          ".", *(f"./plugins/{name}" for name in COMPONENT_IDS)], check=True)
+          PY
       - name: Check standalone installation
         run: |
           python -m pip install --no-index --find-links dist --no-deps --pre vvpulse
@@ -49,8 +59,14 @@ jobs:
           python -I -c "from vvpulse.sdk import discover; from vvpulse import __version__; from importlib.metadata import version; assert discover() == (); assert version('vvpulse') == __version__"
       - name: Check independent entry points
         run: |
-          python -m pip install --no-index --find-links dist --no-deps --pre vvpulse-teaching vvpulse-simulation vvpulse-recordings vvpulse-logic
-          python -I -c "from vvpulse.sdk import discover; import sys; assert {item.id for item in discover()} == {'teaching', 'simulation', 'recordings', 'logic'}; assert not any(module.startswith('vvpulse_') for module in sys.modules)"
+          python -I - <<'PY'
+          import subprocess, sys
+          from vvpulse.components import COMPONENT_IDS
+          subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--find-links", "dist",
+                          "--no-deps", "--pre", *(f"vvpulse-{name}" for name in COMPONENT_IDS)], check=True)
+          PY
+          python -I -c "from vvpulse.sdk import discover; from vvpulse.components import COMPONENT_IDS; import sys; assert {item.id for item in discover()} == set(COMPONENT_IDS); assert not any(module.startswith('vvpulse_') for module in sys.modules)"
+          python -I -m vvpulse_simulation circuit --help
           python -I -m vvpulse_logic --help
       - name: Install Qt runtime libraries on Linux
         if: runner.os == 'Linux'

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from zipfile import ZipFile
 
-from vvpulse.components import ComponentInstaller
+from vvpulse.components import COMPONENT_IDS, ComponentInstaller
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = ROOT / "packaging" / "windows"
@@ -66,7 +66,7 @@ class BundleTests(unittest.TestCase):
         host.mkdir()
         api = ComponentInstaller(host, manifest)
         bundles = list((self.stage / "offline").glob("*.vvpplugin"))
-        self.assertEqual(len(bundles), 4)
+        self.assertEqual(len(bundles), len(COMPONENT_IDS))
         for path in bundles:
             with ZipFile(path) as archive:
                 for member in archive.infolist():
@@ -80,6 +80,7 @@ class BundleTests(unittest.TestCase):
             for p in api.target.rglob("*") if p.is_file()
         }
         self.assertEqual(installed, manifest)
+        self.assertEqual(api.verified_ids(), tuple(sorted(COMPONENT_IDS)))
         sums = (self.stage / "SHA256SUMS.txt").read_text("ascii").splitlines()
         self.assertCountEqual(sums, [
             f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(self.stage).as_posix()}"
@@ -120,6 +121,9 @@ class BundleTests(unittest.TestCase):
             make_components(self.stage)
 
     def test_source_allowlist_and_bounded_uninstall(self):
+        self.assertEqual(tuple(MODULES), COMPONENT_IDS)
+        self.assertEqual({p.parent.name for p in (ROOT / "plugins").glob("*/pyproject.toml")},
+                         set(COMPONENT_IDS))
         for name, modules in MODULES.items():
             package = ROOT / "plugins" / name / f"vvpulse_{name}"
             self.assertEqual({p.stem for p in package.glob("*.py")}, modules)

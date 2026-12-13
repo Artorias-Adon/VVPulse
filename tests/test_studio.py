@@ -87,6 +87,26 @@ class StudioTests(unittest.TestCase):
         self.assertAlmostEqual(view.transform().m11(), scale)
         self.assertFalse(window.grab().isNull())
 
+    def test_new_project_requires_designer_and_explicit_consent(self):
+        other = Mock(id="other", title="其他")
+        missing = self.show(providers=[other])
+        dialog = _Plugins(missing, designer=True)
+        self.assertEqual(dialog.providers, [])
+        self.assertTrue(any("Designer" in label.text() for label in dialog.findChildren(QLabel)))
+        self.assertFalse(any(b.text() == "信任并打开" for b in dialog.findChildren(QPushButton)))
+        designer = Mock(id="designer", title="工程设计器")
+        designer.open.return_value = Runtime(project())
+        window = self.show(providers=[other, designer])
+        button = next(b for b in window.findChildren(QPushButton) if b.text() == "新建工程")
+        QTimer.singleShot(0, lambda: self.app.activeModalWidget().reject())
+        button.click()
+        designer.open.assert_not_called()
+        QTimer.singleShot(0, lambda: self.app.activeModalWidget().accept())
+        button.click()
+        designer.open.assert_called_once_with(window)
+        self.assertEqual(window.runtime.project, project())
+        other.open.assert_not_called()
+
     def test_incremental_updates_keep_other_nodes_cached(self):
         window = self.show(Runtime(project(), mode="live"))
         self.assertEqual(window.mode.text(), "实时")

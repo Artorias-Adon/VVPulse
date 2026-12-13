@@ -14,7 +14,7 @@ python -m vvpulse
 
 Qt 交互测试使用离屏平台。检查界面时还应在实际桌面验证缩放、长中文名称、空工程和键盘操作。
 
-开发插件时可单独执行 `python -m pip install -e ./plugins/teaching`。按需将目录换成 `simulation`、`recordings` 或 `logic`。入口点元数据改变后需重新安装并重启。主包独立安装时应从空工作台启动，插件列表为空。
+开发插件时可单独执行 `python -m pip install -e ./plugins/teaching`。按需将目录换成 `simulation`、`recordings`、`logic`、`designer` 或 `bridge`。入口点元数据改变后需重新安装并重启。主包独立安装时应从空工作台启动，插件列表为空。
 
 ## 模块边界
 
@@ -23,11 +23,20 @@ Qt 交互测试使用离屏平台。检查界面时还应在实际桌面验证�
 - 扩展通过 `vvpulse.providers` 注册，入口指向提供方实例或无参类。提供方声明 `id`、`title`、`description`，在 `open(parent)` 中处理用户选择。成功返回 `Runtime`，取消返回 `None`。导入模块时不要启动任务或访问设备。
 - 工程保持为纯数据。不要从工程字符串执行代码、解析插件导入路径或发起连接。
 
+## 贡献插件
+
+1. 在 `plugins/` 下建立独立的 Python 包，声明兼容的主包版本和许可。在包的 `pyproject.toml` 中设置 `[project.entry-points."vvpulse.providers"]`，入口名须与提供方的 `id` 一致。可参考 [Logic 的包配置](plugins/logic/pyproject.toml)。
+2. 先在工程模式验证显式打开、取消和错误处理。启动只读取入口元数据。新增插件默认不进入离线分析允许列表。离线分析需使用普通安装验证包来源，可编辑安装可能无法通过核验。「只看工程」必须拒绝全部插件。
+3. 若随 Windows 安装版分发，请同步维护组件清单、模块白名单、冻结依赖和安装卸载测试。安装器和离线包必须来自同一次构建。补充中文用法、数据格式、权限需求和限制。
+
 ## 专项验证
 
 - **[仿真与导入](docs/simulation.md)**。用合成 CSV 检查 VVPhmi 时间精度、列号、单位、坏行和已有目标文件。辨识测试应独立改变后约 30% 的实测输出，确认前约 70% 估计出的 τ 保持不变，只有验证误差随之改变。
 - **[逻辑计算](docs/logic.md)**。新增运算需同时验证 JSON 校验、槽位指令、Python 求值和 C99 导出。用户提供的 ID 不得进入 C 源码。测试在临时目录中使用已有 GCC 或 cc 对照参考值。缺少编译器时仅跳过编译对照项。
-- **[打包检查](.github/workflows/ci.yml)**。分别检查主包单装和四个插件安装后的入口发现。Windows x64 安装包通过 [Windows preview installer](.github/workflows/installer.yml) 手动构建。按[安装说明](docs/installation.md)验证默认安装、重新运行安装程序增减组件及卸载。该工作流仅生成未签名的预览产物。
+- **[电路分析](docs/circuit.md)**。核对初始状态、参考地、探针方向、非均匀时间步和解析解。用不同步长检验误差收敛，单独记录编译、求解和绘图开销。
+- **[工程设计](docs/designer.md)**。检查修改 ID 后的引用、删除关联项、撤销重做和另存副本。取消编辑不能替换工作台或丢失原始快照。
+- **[本机快照](docs/bridge.md)**。只用模拟响应或自建随机名称的合成端点。覆盖拒绝控制模式、权限变化、取消、断连、脱敏导出和 Recordings 回放。测试不得访问现有实例或真实设备。
+- **[打包检查](.github/workflows/ci.yml)**。分别检查主包单装和六个插件安装后的入口发现。Windows x64 安装包通过 [Windows preview installer](.github/workflows/installer.yml) 手动构建。按[安装说明](docs/installation.md)验证默认安装、增减组件及卸载。该工作流仅生成未签名的预览产物。
 
 ## 提交前检查
 

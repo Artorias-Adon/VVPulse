@@ -1,6 +1,7 @@
 """An original, synthetic signal bench. Never opens a hardware connection."""
 
 import csv
+import json
 from math import exp, sin
 from pathlib import Path
 
@@ -21,6 +22,11 @@ def export_synthetic(path: Path) -> None:
         writer.writerow(("time_s", "input_v", "measured_v", "origin"))
         for ms in range(81):
             writer.writerow((ms / 1000, *_pulse(ms), "synthetic"))
+
+
+def _values(ms):
+    drive, output = _pulse(ms)
+    return (drive, 30, True, 10, output, output, 1000, ms)
 
 
 def bench() -> Runtime:
@@ -51,13 +57,80 @@ def bench() -> Runtime:
         ),
     )
     runtime = Runtime(project, mode="simulation")
-    drive, output = _pulse(10)
-    values = (drive, 30, True, 10, output, output, 1000, 10)
     runtime.apply(
         Sample(signal.id, value, 10_000_000)
-        for signal, value in zip(project.signals, values, strict=True)
+        for signal, value in zip(project.signals, _values(10), strict=True)
     )
     return runtime
+
+
+def _save_json(path, value):
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(value, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+
+
+def export_project(path: Path) -> None:
+    _save_json(path, bench().project.to_dict())
+
+
+def export_recording(path: Path) -> None:
+    signals = bench().project.signals
+    with path.open("x", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("time_ns", "signal", "value", "quality"))
+        for ms in range(81):
+            for signal, value in zip(signals, _values(ms), strict=True):
+                writer.writerow((ms * 1_000_000, signal.id, value, "good"))
+
+
+def export_circuit(path: Path) -> None:
+    _save_json(path, {
+        "schema": "vvpulse.circuit/1", "name": "RC 低通", "ground": "0",
+        "nodes": ["0", "in", "out"],
+        "elements": [
+            {"id": "Vs", "kind": "V", "p": "in", "n": "0", "channel": "input_v"},
+            {"id": "R1", "kind": "R", "p": "in", "n": "out", "value": 1000},
+            {"id": "C1", "kind": "C", "p": "out", "n": "0", "value": 0.00001, "initial": 0},
+        ],
+        "probes": [
+            {"id": "v", "kind": "voltage", "p": "out", "n": "0"},
+            {"id": "i", "kind": "current", "element": "R1"},
+        ],
+    })
+
+
+def export_logic(path: Path) -> None:
+    _save_json(path, {
+        "schema": "vvpulse.logic/1",
+        "inputs": ["input_v", "output_v", "resistance_ohm"],
+        "nodes": [
+            {"id": "drop_v", "op": "sub", "args": ["input_v", "output_v"]},
+            {"id": "current_a", "op": "div", "args": ["drop_v", "resistance_ohm"]},
+        ],
+        "outputs": ["drop_v", "current_a"],
+    })
+
+
+def export_inputs(path: Path) -> None:
+    drive, output = _pulse(10)
+    _save_json(path, {"input_v": drive, "output_v": output, "resistance_ohm": 1000})
+
+
+EXPORTS = (
+    ("保存教学工程…", "pulse.vvp.json", export_project,
+     "工程只保留结构。要查看各个采样时刻，请同时导出录制长表。"),
+    ("导出录制长表…", "synthetic-recording.csv", export_recording,
+     "在 Recordings 中依次打开教学工程和录制长表，查看 0 至 80 ms 的 8 个信号。"),
+    ("导出合成 CSV…", "synthetic-pulse.csv", export_synthetic,
+     "在 Simulation 中用 τ = 0.01 s、初值 0 V 复算，也可以与实验电路配对。"),
+    ("导出实验电路…", "pulse.circuit.json", export_circuit,
+     "在 Simulation 中加载此电路和合成 CSV，观察输出电压 v 与电阻电流 i。"),
+    ("导出计算图…", "pulse.logic.json", export_logic,
+     "在 Logic 中打开计算图，再选择配套输入文件，计算 1 kΩ 电阻的压降和电流。"),
+    ("导出计算图输入…", "pulse-inputs.json", export_inputs,
+     "配合计算图使用。输入取自 10 ms 时刻的教学合成数据，电压单位为 V。"),
+)
 
 
 class Teaching:
@@ -66,53 +139,74 @@ class Teaching:
     description = "通过五台虚拟设备认识信号流向、滤波和采样。可导出合成波形。"
 
     def open(self, parent: object) -> Runtime | None:
+        from PySide6.QtCore import Qt
         from PySide6.QtWidgets import (
-            QDialog, QDialogButtonBox, QFileDialog, QLabel, QMessageBox,
+            QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
             QPushButton, QVBoxLayout,
         )
 
         runtime = bench()
         dialog = QDialog(parent)
         dialog.setObjectName("teachingPreview")
-        dialog.setStyleSheet("QDialog#teachingPreview { background: white; }")
+        dialog.setStyleSheet("QDialog#teachingPreview { background: white; }"
+                             "QLabel#guide { background: #eaf5f5; color: #156862; padding: 10px; }")
         dialog.setWindowTitle(self.title)
+        dialog.setMinimumWidth(490)
         layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(22, 18, 22, 20)
+        layout.setSpacing(12)
         layout.addWidget(QLabel("<h2>脉冲经过滤波器后发生了什么？</h2>"))
         layout.addWidget(QLabel(
             "教学合成数据  ·  10 ms 时刻  ·  离线快照\n\n"
             "1    选择脉冲源，查看触发后的电压和脉宽。\n"
             "2    沿输入连线找到 RC 滤波器。经过一个时间常数，\n"
             "      理想输出约为输入的 63.2%。核对示波器读数。\n"
-            "3    在记录仪查看采样率，算一算一个时间常数内有几个采样间隔。\n\n"
-            "保存工程只保留连接和信号定义。合成 CSV 可在仿真插件中\n"
-            "使用 τ = 0.01 s、初值 0 V 复算，观察叠加纹波造成的偏差。"
+            "3    在记录仪查看采样率，算一算一个时间常数内有几个采样间隔。"
         ))
+        layout.addWidget(QLabel("直接进入工作台即可开始。若要继续实验，可选文件导出。"))
+        row = QHBoxLayout()
+        formats = QComboBox()
+        formats.setAccessibleName("实验文件格式")
+        formats.addItems([item[0] for item in EXPORTS])
+        row.addWidget(formats, 1)
+        save_button = QPushButton("保存到新文件…")
+        save_button.setAutoDefault(False)
+        row.addWidget(save_button)
+        layout.addLayout(row)
+        guide = QLabel()
+        guide.setObjectName("guide")
+        guide.setWordWrap(True)
+        layout.addWidget(guide)
         status = QLabel()
+        status.setTextFormat(Qt.PlainText)
+        status.setWordWrap(True)
 
-        def save(csv_file: bool) -> None:
-            default, pattern = (
-                ("synthetic-pulse.csv", "CSV (*.csv)") if csv_file
-                else ("pulse.vvp.json", "VVPulse (*.vvp.json)")
-            )
-            name, _ = QFileDialog.getSaveFileName(dialog, "保存到新文件", default, pattern)
+        def describe(index):
+            guide.setText(EXPORTS[index][3])
+            status.clear()
+
+        def save():
+            title, default, export, _ = EXPORTS[formats.currentIndex()]
+            extension = default[default.index("."):]
+            name, _ = QFileDialog.getSaveFileName(dialog, title, default,
+                                                  f"实验文件 (*{extension})",
+                                                  options=QFileDialog.DontConfirmOverwrite)
             if not name:
                 return
+            path = Path(name if name.lower().endswith(extension) else name + extension)
+            status.clear()
             try:
-                if csv_file:
-                    export_synthetic(Path(name))
-                else:
-                    runtime.project.save(name)
+                export(path)
             except FileExistsError:
-                QMessageBox.warning(dialog, "文件已存在", "请为合成数据选择新的文件名。")
+                QMessageBox.warning(dialog, "文件已存在", "请为实验文件选择新的文件名。")
             except OSError as exc:
-                QMessageBox.warning(dialog, "保存失败", str(exc))
+                status.setText(f"保存失败，{exc}")
             else:
-                status.setText("已导出合成 CSV。" if csv_file else "已保存工程。")
+                status.setText(f"已保存 {path.name}")
 
-        for label, is_csv in (("保存教学工程…", False), ("导出合成 CSV…", True)):
-            button = QPushButton(label)
-            button.clicked.connect(lambda checked=False, flag=is_csv: save(flag))
-            layout.addWidget(button)
+        formats.currentIndexChanged.connect(describe)
+        describe(0)
+        save_button.clicked.connect(save)
         layout.addWidget(status)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("进入工作台")

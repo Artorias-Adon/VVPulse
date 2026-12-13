@@ -13,7 +13,18 @@ from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-PLUGINS = ("teaching", "simulation", "recordings", "logic")
+# Release allowlist shared by the wheel staging, frozen checks and offline ZIPs.
+# A stray .py or private data file in a source directory is never packaged.
+MODULES = {
+    "teaching": {"__init__"},
+    "recordings": {"__init__", "recording", "preview"},
+    "logic": {"__init__", "__main__", "compiler", "preview"},
+    "simulation": {"__init__", "__main__", "model", "preview", "identification",
+                   "vvphmi", "circuit", "circuit_io", "circuit_ui"},
+    "designer": {"__init__", "model", "canvas", "preview"},
+    "bridge": {"__init__", "client", "capture", "preview"},
+}
+PLUGINS = tuple(MODULES)
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"]
 
 
@@ -26,7 +37,9 @@ def stage_plugins(dest, work):
         target = work / name
         (target / package).mkdir(parents=True)
         for file in [source / "pyproject.toml", source / "LICENSE",
-                     *(source / package).glob("*.py")]:
+                     *(source / package / f"{stem}.py" for stem in sorted(MODULES[name]))]:
+            if not file.is_file() or file.resolve() != file:
+                raise ValueError("Component sources must be regular, local files")
             shutil.copyfile(file, target / file.relative_to(source))
         sources.append(target)
     wheels = work / "wheels"
@@ -42,7 +55,8 @@ def stage_plugins(dest, work):
         with ZipFile(wheel) as archive:
             for member in archive.namelist():
                 path = Path(member)
-                code = path.parent == Path(package) and path.suffix == ".py"
+                code = (path.parent == Path(package) and path.suffix == ".py"
+                        and path.stem in MODULES[name])
                 info = (path.parts[0] == f"{package}-{VERSION}.dist-info"
                         and path.name in {"METADATA", "WHEEL", "entry_points.txt",
                                           "top_level.txt", "LICENSE", "RECORD"})
@@ -102,7 +116,8 @@ def freeze(dist, work):
         options += ["--exclude-module", f"vvpulse_{name}"]
     # Provider code stays outside the executable. Include its shared runtime dependencies.
     for name in ("csv", "decimal", "bisect", "operator", "concurrent.futures.thread",
-                 "argparse", "json", "math", "threading"):
+                 "argparse", "json", "math", "threading", "datetime", "functools",
+                 "PySide6.QtNetwork", "ctypes.wintypes", "uuid", "time", "stat"):
         options += ["--hidden-import", name]
     subprocess.run([
         sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noupx",

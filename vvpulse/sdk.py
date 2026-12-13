@@ -6,10 +6,14 @@ import re
 import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from importlib.metadata import entry_points
+from importlib.metadata import EntryPoint, entry_points
+from importlib.util import find_spec
+from pathlib import Path
 from typing import Protocol
 
+from . import __version__
 from .core import Runtime
+from .permissions import OFFLINE, AccessSession
 
 GROUP = "vvpulse.providers"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -41,10 +45,31 @@ class Plugin:
     id: str
     title: str
     _load: _Loader = field(repr=False)
+    _entry: EntryPoint | None = field(default=None, repr=False)
+
+    def matches_offline_package(self):
+        """Recognize the expected local wheel, not merely an entry-point spelling."""
+        entry = self._entry
+        if self.id not in OFFLINE or entry is None or entry.dist is None:
+            return False
+        module = f"vvpulse_{self.id}"
+        try:
+            if (entry.group != GROUP or entry.name != self.id or entry.value != f"{module}:provider"
+                    or entry.dist.name != f"vvpulse-{self.id}" or entry.dist.version != __version__):
+                return False
+            # Top-level module lookup only. Never import the package for identification.
+            source = Path(entry.dist.locate_file(f"{module}/__init__.py")).resolve(strict=True)
+            spec = find_spec(module)
+            return bool(spec and spec.origin and Path(spec.origin).resolve(strict=True) == source)
+        except (AttributeError, OSError, ImportError, TypeError, ValueError, RuntimeError):
+            return False
 
     def open(self, parent: object) -> Runtime | None:
         """Import and run only this provider, after explicit user selection."""
         try:
+            access = getattr(parent, "access", None)
+            if isinstance(access, AccessSession) and not access.audit("plugin", self):
+                raise PluginError("当前会话禁止加载此插件。")
             loaded = self._load()
             provider = loaded() if isinstance(loaded, type) else loaded
             if getattr(provider, "id", None) != self.id:
@@ -83,7 +108,7 @@ def discover(*, providers: Iterable[Provider] = ()) -> tuple[Plugin, ...]:
 
     candidates: dict[str, Plugin | None] = {}
 
-    def register(identifier: str, title: str, load: _Loader) -> None:
+    def register(identifier: str, title: str, load: _Loader, entry=None) -> None:
         if not isinstance(identifier, str) or not _ID.fullmatch(identifier):
             warnings.warn(f"忽略无效插件 ID {identifier!r}", stacklevel=3)
             return
@@ -94,10 +119,10 @@ def discover(*, providers: Iterable[Provider] = ()) -> tuple[Plugin, ...]:
             return
         if not isinstance(title, str) or not title.strip():
             raise PluginError(f"插件 {identifier!r} 缺少有效标题")
-        candidates[key] = Plugin(identifier, title, load)
+        candidates[key] = Plugin(identifier, title, load, entry)
 
     for entry in installed:
-        register(entry.name, _title(entry.name), entry.load)
+        register(entry.name, _title(entry.name), entry.load, entry)
     for provider in providers:
         try:
             register(provider.id, provider.title, lambda obj=provider: obj)

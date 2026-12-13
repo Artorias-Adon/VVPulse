@@ -38,19 +38,23 @@ def runtime_at(trace: Trace, index: int = -1) -> Runtime:
 
 class Simulation:
     id = "simulation"
-    title = "RC 响应分析"
-    description = "读取本地测量 CSV，仿真一阶低通响应，比较实测输出并导出轨迹。"
+    title = "RC 与电路响应分析"
+    description = "直接分析 RC 波形，或选用多元件电路模型和本地测量记录。"
 
     def open(self, parent: object) -> Runtime | None:
         from PySide6.QtWidgets import QFileDialog, QMessageBox
-        from .preview import Preview
-
         name, _ = QFileDialog.getOpenFileName(
-            parent, "选择测量 CSV  ·  time_s, input_v [, measured_v]", "", "CSV (*.csv)"
+            parent, "选择 RC 测量 CSV 或电路模型", "",
+            "测量或电路 (*.csv *.circuit.json);;RC 测量 (*.csv);;电路模型 (*.circuit.json)",
         )
         if not name:
             return None
         path = Path(name)
+        if path.name.lower().endswith(".circuit.json"):
+            from .circuit_ui import open_circuit
+            return open_circuit(parent, path)
+        from .preview import Preview
+
         try:
             rows = read_csv(path)
         except (ValueError, OSError) as exc:

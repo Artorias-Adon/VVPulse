@@ -11,7 +11,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Locate the preinstalled Inno Setup compiler
@@ -23,7 +23,7 @@ jobs:
           }
           if (-not $compiler) { throw 'ISCC.exe is missing on the hosted runner.' }
           "ISCC=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           architecture: x64
@@ -48,6 +48,7 @@ jobs:
           $setup = (Get-Item -Path 'dist/windows/installer/VVPulse-*-win-x64-setup.exe').FullName
           $exe = Join-Path $target 'VVPulse.exe'
           $uninstall = Join-Path $target 'unins000.exe'
+          $components = @(Get-ChildItem -LiteralPath 'dist/windows/components' -Directory -Name)
           function Invoke-PreviewProcess([string] $File, [string[]] $Arguments) {
             # Inno can continue in a temporary child after the parent exits.
             $result = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden
@@ -58,8 +59,8 @@ jobs:
           try {
             Invoke-PreviewProcess $setup $options
             Invoke-PreviewProcess $exe @('--check-components')
-            Invoke-PreviewProcess $setup ($options + '/TYPE=custom' + '/COMPONENTS=studio,teaching,simulation,recordings,logic')
-            Invoke-PreviewProcess $exe @('--check-components','teaching','simulation','recordings','logic')
+            Invoke-PreviewProcess $setup ($options + '/TYPE=custom' + ('/COMPONENTS=studio,' + ($components -join ',')))
+            Invoke-PreviewProcess $exe (@('--check-components') + $components)
             Invoke-PreviewProcess $setup ($options + '/TYPE=custom' + '/COMPONENTS=studio,teaching')
             Invoke-PreviewProcess $exe @('--check-components','teaching')
           } finally {
@@ -79,7 +80,7 @@ jobs:
             @'
           import hashlib, sys
           from pathlib import Path
-          from vvpulse.components import ComponentInstaller
+          from vvpulse.components import COMPONENT_IDS, ComponentInstaller
           stage = Path('dist/windows').resolve()
           manifest = {file.relative_to(root).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
                       for root in (stage / 'components').iterdir()
@@ -87,7 +88,7 @@ jobs:
           installer = ComponentInstaller(Path(sys.argv[1]).resolve(), manifest)
           names = [installer.add(path, lambda name: True)
                    for path in (stage / 'offline').glob('*.vvpplugin')]
-          assert sorted(names) == ['logic', 'recordings', 'simulation', 'teaching']
+          assert sorted(names) == sorted(COMPONENT_IDS)
           '@ | python -B - $target
             if ($LASTEXITCODE -ne 0) { throw 'Offline component installation failed' }
             $env:VVPULSE_BUILD_CHECK = '1'
@@ -123,7 +124,7 @@ jobs:
           if (Test-Path -LiteralPath $exe) {
             throw 'Second uninstall left the Studio executable behind'
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: VVPulse-Windows-preview-${{ github.sha }}
           path: |

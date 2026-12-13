@@ -9,6 +9,8 @@ from importlib import metadata
 from pathlib import Path
 from unittest.mock import patch
 
+from vvpulse.components import COMPONENT_IDS
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,11 +59,13 @@ class InstallerTests(unittest.TestCase):
             allowed = launcher["search_paths"]
             self.assertEqual(allowed(host / "VVPulse.exe", bundle, paths), paths[-2:])
             plugins.mkdir()
-            self.assertEqual(allowed(host / "VVPulse.exe", bundle, paths),
+            self.assertEqual(allowed(host / "VVPulse.exe", bundle, paths), paths[-2:])
+            self.assertEqual(allowed(host / "VVPulse.exe", bundle, paths, verified=True),
                              paths[-2:] + [str(plugins)])
 
     def test_components_and_bounded_removal(self):
         manifest = (WINDOWS / "VVPulse.iss").read_text("utf-8")
+        self.assertEqual(build["PLUGINS"], COMPONENT_IDS)
         self.assertIn("PrivilegesRequired=lowest", manifest)
         self.assertIn('Name: "studio"; Description: "Studio only"', manifest)
         with tempfile.TemporaryDirectory() as tmp:
@@ -70,6 +74,7 @@ class InstallerTests(unittest.TestCase):
                 package = components / name / f"vvpulse_{name}"
                 package.mkdir(parents=True)
                 (package / "__init__.py").touch()
+                self.assertIn(f'Name: "{name}"; Description:', manifest)
                 self.assertIn(f"Components: {name};", manifest)
             build["write_removal_list"](components)
             lines = (Path(tmp) / "remove-components.iss").read_text("ascii").splitlines()
