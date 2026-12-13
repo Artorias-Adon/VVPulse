@@ -1,14 +1,17 @@
 """Interactive preview for one recording. Only a selected frame leaves this dialog."""
 
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, Qt
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QMessageBox, QPushButton, QTableView, QVBoxLayout, QWidget,
 )
 
+from .identification import Estimate, fit
 from .model import Reading, Trace, simulate
 
 
@@ -115,6 +118,26 @@ class Preview(QDialog):
         recalculate.setDefault(True)
         parameters.addWidget(recalculate)
         layout.addLayout(parameters)
+        self.estimate: Estimate | None = None
+        self.worker = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.check_fit)
+        self.finished.connect(self.cancel_fit)
+        fit_row = QHBoxLayout()
+        self.fit_button = QPushButton("从实测辨识 τ")
+        self.fit_button.setAutoDefault(False)
+        self.fit_button.clicked.connect(self.start_fit)
+        fit_row.addWidget(self.fit_button)
+        self.report = QLabel()
+        self.report.setWordWrap(True)
+        fit_row.addWidget(self.report, 1)
+        self.apply_button = QPushButton("应用估计值")
+        self.apply_button.setAutoDefault(False)
+        self.apply_button.clicked.connect(self.apply_fit)
+        fit_row.addWidget(self.apply_button)
+        layout.addLayout(fit_row)
+        self.initial.textChanged.connect(self.reset_fit)
+        self.reset_fit()
         self.summary = QLabel()
         layout.addWidget(self.summary)
         self.plot = Waveform()
@@ -138,6 +161,63 @@ class Preview(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.calculate()
+
+    def reset_fit(self):
+        self.cancel_fit()
+        self.estimate = None
+        self.apply_button.setEnabled(False)
+        measured = self.rows[0].measured_v is not None
+        self.fit_button.setEnabled(measured)
+        self.report.setText("按时间顺序取前 70% 的点训练，其余验证。" if measured
+                            else "需要 measured_v 列才能辨识。")
+
+    def cancel_fit(self):
+        if self.worker is not None:
+            self.stop.set()
+            self.timer.stop()
+            self.worker = None
+            self.fit_button.setText("从实测辨识 τ")
+            self.report.setText("已取消辨识。")
+
+    def start_fit(self):
+        if self.worker is not None:
+            self.cancel_fit()
+            return
+        self.reset_fit()
+        try:
+            initial = float(self.initial.text())
+        except ValueError:
+            self.report.setText("请先填写初始输出电压。")
+            return
+        self.stop = Event()
+        # Poll from the GUI thread. Closing the dialog never leaves a callback
+        # targeting a deleted Qt object, and cancellation never blocks the UI.
+        pool = ThreadPoolExecutor(max_workers=1)
+        self.worker = pool.submit(fit, self.rows, initial, cancel=self.stop)
+        pool.shutdown(wait=False)
+        self.fit_button.setText("取消辨识")
+        self.report.setText("正在拟合训练段，当前仿真参数保持不变。")
+        self.timer.start(40)
+
+    def check_fit(self):
+        if self.worker is None or not self.worker.done():
+            return
+        self.timer.stop()
+        self.fit_button.setText("从实测辨识 τ")
+        worker, self.worker = self.worker, None
+        try:
+            self.estimate = worker.result()
+        except (CancelledError, ValueError) as exc:
+            self.report.setText(str(exc))
+            return
+        self.report.setText(self.estimate.summary())
+        self.apply_button.setEnabled(True)
+
+    def apply_fit(self):
+        if self.estimate is not None:
+            self.tau.setText(str(self.estimate.tau_s))
+            self.calculate()
+            self.apply_button.setEnabled(False)
 
     def invalidate(self):
         self.summary.setText("参数已更改，请重新计算。")

@@ -103,6 +103,11 @@ def read_csv(path: Path) -> list[Reading]:
     return rows
 
 
+def advance(state: float, held_v: float, dt_s: float, tau_s: float) -> float:
+    """Exact state transition for one interval of constant input."""
+    return state - expm1(-dt_s / tau_s) * (held_v - state)
+
+
 def simulate(rows: list[Reading], tau_s: float, initial_v: float = 0.0) -> Trace:
     """At t[k], integrate the input held from t[k-1]. Error = model - measured."""
     if not isfinite(tau_s) or tau_s <= 0 or not isfinite(initial_v):
@@ -123,8 +128,7 @@ def simulate(rows: list[Reading], tau_s: float, initial_v: float = 0.0) -> Trace
             dt = (row.time_ns - previous.time_ns) / 1e9
             if dt <= 0:
                 raise ValueError("采样时刻必须严格递增")
-            alpha = -expm1(-dt / tau_s)
-            state += alpha * (previous.input_v - state)
+            state = advance(state, previous.input_v, dt, tau_s)
         if not isfinite(state):
             raise ValueError("模型计算溢出，请检查电压范围")
         error = None
