@@ -15,4 +15,8 @@ dependencies = ["vvpulse>=2.0.0.dev1,<3"]
 bridge = "vvpulse_bridge:provider"
 
 [tool.setuptools]
+include-package-data = false
 packages = ["vvpulse_bridge"]
+
+[tool.setuptools.package-data]
+vvpulse_bridge = ["help/index.json", "help/overview.png", "help/intro.mp4"]

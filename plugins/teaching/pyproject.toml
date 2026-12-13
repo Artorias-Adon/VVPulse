@@ -15,4 +15,8 @@ dependencies = ["vvpulse>=2.0.0.dev1,<3"]
 teaching = "vvpulse_teaching:provider"
 
 [tool.setuptools]
+include-package-data = false
 packages = ["vvpulse_teaching"]
+
+[tool.setuptools.package-data]
+vvpulse_teaching = ["help/index.json", "help/overview.png", "help/intro.mp4"]

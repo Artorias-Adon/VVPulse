@@ -27,7 +27,22 @@ MODULES = {
     "bridge": {"__init__", "client", "capture", "preview"},
 }
 PLUGINS = tuple(MODULES)
+HELP_FILES = ("index.json", "overview.png", "intro.mp4")
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"]
+
+
+def help_files(package, name):
+    """Verify the index and copy only the named release assets, never the directory."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from vvpulse.help_catalog import read_guide
+
+    root = package / "help"
+    guide = read_guide(root, name)
+    media = {b.path.name for t in guide.topics for b in t.blocks if b.path}
+    if media != set(HELP_FILES) - {"index.json"}:
+        raise ValueError(f"Help media differs from release allowlist: {name}")
+    return [root / file for file in HELP_FILES]
 
 
 def stage_plugins(dest, work):
@@ -37,8 +52,9 @@ def stage_plugins(dest, work):
         source = ROOT / "plugins" / name
         package = f"vvpulse_{name}"
         target = work / name
-        (target / package).mkdir(parents=True)
+        (target / package / "help").mkdir(parents=True)
         for file in [source / "pyproject.toml", source / "LICENSE",
+                     *help_files(source / package, name),
                      *(source / package / f"{stem}.py" for stem in sorted(MODULES[name]))]:
             if not file.is_file() or file.resolve() != file:
                 raise ValueError("Component sources must be regular, local files")
@@ -59,13 +75,15 @@ def stage_plugins(dest, work):
                 path = Path(member)
                 code = (path.parent == Path(package) and path.suffix == ".py"
                         and path.stem in MODULES[name])
+                guide = path.parent == Path(package) / "help" and path.name in HELP_FILES
                 info = (path.parts[0] == f"{package}-{VERSION}.dist-info"
                         and path.name in {"METADATA", "WHEEL", "entry_points.txt",
                                           "top_level.txt", "LICENSE", "RECORD"})
-                if not (code or info) or ".." in path.parts:
+                if not (code or info or guide) or ".." in path.parts:
                     raise ValueError(f"Unexpected wheel member {member}")
                 archive.extract(member, plugin)
         distribution, = metadata.distributions(path=[str(plugin)])
+        help_files(plugin / package, name)
         entry, = distribution.entry_points
         if (entry.name, entry.group, entry.value) != (
             name, "vvpulse.providers", f"{package}:provider"
@@ -115,12 +133,15 @@ def freeze(dist, work):
     icon = dist / "VVPulse.ico"
     make_icon(icon)
     options = []
+    for file in help_files(ROOT / "vvpulse", "studio"):
+        options += ["--add-data", f"{file}{os.pathsep}vvpulse/help"]
     for name in PLUGINS:
         options += ["--exclude-module", f"vvpulse_{name}"]
     # Provider code stays outside the executable. Include its shared runtime dependencies.
     for name in ("csv", "decimal", "bisect", "operator", "concurrent.futures.thread",
                  "argparse", "json", "math", "threading", "datetime", "functools",
-                 "PySide6.QtNetwork", "ctypes.wintypes", "uuid", "time", "stat", "fractions"):
+                 "PySide6.QtNetwork", "PySide6.QtMultimedia", "ctypes.wintypes", "uuid",
+                 "time", "stat", "fractions"):
         options += ["--hidden-import", name]
     subprocess.run([
         sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noupx",
@@ -128,6 +149,30 @@ def freeze(dist, work):
         "--paths", ROOT, "--distpath", dist, "--workpath", work, "--specpath", work,
         *options, launcher,
     ], cwd=ROOT, check=True)
+    help_files(dist / "VVPulse" / "_internal" / "vvpulse", "studio")
+
+
+def multimedia_notices(host):
+    """Query the trusted Qt runtime, never load a DLL from the output directory."""
+    import ctypes
+    import PySide6
+
+    internal = host / "_internal"
+    if not any(internal.rglob("Qt6Multimedia.dll")):
+        return []
+    if not any(internal.rglob("ffmpegmediaplugin.dll")):
+        raise ValueError("Qt FFmpeg media backend missing")
+    root = Path(PySide6.__file__).resolve().parent
+    runtime, = root.glob("avutil-*.dll")
+    packaged, = internal.rglob(runtime.name)
+    if runtime.read_bytes() != packaged.read_bytes():
+        raise ValueError("Unexpected FFmpeg runtime")
+    library = ctypes.CDLL(str(runtime))
+    library.av_version_info.restype = library.avutil_license.restype = ctypes.c_char_p
+    version = library.av_version_info().decode("ascii")
+    license_name = library.avutil_license().decode("ascii")
+    return ["Qt Multimedia: FFmpeg backend", f"FFmpeg {version} ({license_name})",
+            "https://ffmpeg.org/releases/", "https://ffmpeg.org/legal.html"]
 
 
 def notices(host):
@@ -152,6 +197,7 @@ def notices(host):
     qt = qVersion()
     versions = [f"VVPulse {VERSION} GPL-3.0-or-later", f"Python {sys.version.split()[0]}",
                 f"Qt {qt}", f"https://code.qt.io/cgit/qt/qt5.git/tree/?h=v{qt}"]
+    versions.extend(multimedia_notices(host))
     for name in ("PySide6-Essentials", "PySide6-Addons", "shiboken6", "PyInstaller"):
         try:
             package = metadata.distribution(name)

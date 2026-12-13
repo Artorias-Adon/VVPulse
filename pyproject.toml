@@ -15,4 +15,8 @@ dependencies = ["PySide6>=6.6,<7"]
 vvpulse = "vvpulse.__main__:main"
 
 [tool.setuptools]
+include-package-data = false
 packages = ["vvpulse"]
+
+[tool.setuptools.package-data]
+vvpulse = ["help/index.json", "help/overview.png", "help/intro.mp4"]

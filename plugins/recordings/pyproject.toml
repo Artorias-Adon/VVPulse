@@ -15,4 +15,8 @@ dependencies = ["vvpulse>=2.0.0.dev1,<3"]
 recordings = "vvpulse_recordings:provider"
 
 [tool.setuptools]
+include-package-data = false
 packages = ["vvpulse_recordings"]
+
+[tool.setuptools.package-data]
+vvpulse_recordings = ["help/index.json", "help/overview.png", "help/intro.mp4"]

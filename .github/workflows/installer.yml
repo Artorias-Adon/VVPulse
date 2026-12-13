@@ -35,6 +35,19 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Stage and verify local components
         run: python -B packaging/windows/build.py
+      - name: Verify bundled help and multimedia inventory
+        shell: pwsh
+        run: |
+          $root = 'dist/windows/VVPulse'
+          $inventory = Get-Content -LiteralPath "$root/licenses/components.txt" -Raw
+          if ($inventory -notmatch 'FFmpeg [0-9]' -or $inventory -notmatch 'ffmpegmediaplugin.dll') {
+            throw 'Missing Qt Multimedia runtime or FFmpeg notice'
+          }
+          foreach ($file in 'index.json', 'overview.png', 'intro.mp4') {
+            if (-not (Test-Path -LiteralPath "$root/_internal/vvpulse/help/$file" -PathType Leaf)) {
+              throw "Missing built-in guide: $file"
+            }
+          }
       - name: Compile the unsigned installer
         shell: pwsh
         run: '& $env:ISCC packaging/windows/VVPulse.iss'
@@ -47,6 +60,7 @@ jobs:
           $target = Join-Path $env:RUNNER_TEMP ("VVPulse-" + [guid]::NewGuid().ToString("N"))
           $setup = (Get-Item -Path 'dist/windows/installer/VVPulse-*-win-x64-setup.exe').FullName
           $exe = Join-Path $target 'VVPulse.exe'
+          $studioHelp = Join-Path $target '_internal/vvpulse/help/index.json'
           $uninstall = Join-Path $target 'unins000.exe'
           $components = @(Get-ChildItem -LiteralPath 'dist/windows/components' -Directory -Name)
           function Invoke-PreviewProcess([string] $File, [string[]] $Arguments) {
@@ -69,10 +83,11 @@ jobs:
             }
           }
           if (Test-Path -LiteralPath $exe) { throw 'Uninstall left the Studio executable behind' }
+          if (Test-Path -LiteralPath $studioHelp) { throw 'Uninstall left the Studio guide behind' }
           # Install the default Studio again, then exercise the plugin center's
           # verification and install API, independent of Inno's component list.
           $pluginDir = [IO.Path]::GetFullPath((Join-Path $target 'user-plugins'))
-          $noteRelative = 'vvpulse_teaching/local-note.txt'
+          $noteRelative = 'vvpulse_teaching/help/local-note.txt'
           $note = Join-Path $pluginDir $noteRelative
           try {
             Invoke-PreviewProcess $setup $options
@@ -124,6 +139,7 @@ jobs:
           if (Test-Path -LiteralPath $exe) {
             throw 'Second uninstall left the Studio executable behind'
           }
+          if (Test-Path -LiteralPath $studioHelp) { throw 'Second uninstall left the Studio guide behind' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: VVPulse-Windows-preview-${{ github.sha }}

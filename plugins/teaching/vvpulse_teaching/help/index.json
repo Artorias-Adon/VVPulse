@@ -1,0 +1,121 @@
+{
+  "schema": "vvpulse.help/1",
+  "id": "teaching",
+  "title": "Teaching 教学实验台",
+  "summary": "用脉冲和降压两个合成实验了解信号流向，导出可直接用于回放、仿真和计算的配套文件。",
+  "topics": [
+    {
+      "id": "start",
+      "title": "观察脉冲经过 RC 滤波器",
+      "keywords": [
+        "教学实验台",
+        "进入工作台",
+        "时间常数",
+        "脉冲",
+        "10ms",
+        "RC"
+      ],
+      "blocks": [
+        {
+          "kind": "p",
+          "text": "从「插件中心」打开 Teaching。只想观察信号时，不必预先创建工程，也不用导出文件。"
+        },
+        {
+          "kind": "step",
+          "text": "点「进入工作台」，选择脉冲源。输入电压为 3 V，脉宽为 30 ms。"
+        },
+        {
+          "kind": "step",
+          "text": "沿连线选择 RC 滤波器。采样时刻为 10 ms，正好等于一个时间常数。理想输出约为输入的 63.2%。"
+        },
+        {
+          "kind": "step",
+          "text": "选择示波器，核对通道 1 与滤波输出。再看记录仪，1,000 Hz 对应每 1 ms 一次采样。"
+        },
+        {
+          "kind": "image",
+          "text": "教学实验台。上半部分提供脉冲实验的操作步骤，底部按钮另行导出同步降压实验。",
+          "file": "overview.png"
+        },
+        {
+          "kind": "video",
+          "text": "进入工作台并逐个选择滤波器、示波器和记录仪。",
+          "file": "intro.mp4"
+        },
+        {
+          "kind": "note",
+          "text": "约 1.89 V 的输出包含少量合成纹波。工作台展示的是 10 ms 的一帧，连续观察请使用 Recordings。"
+        }
+      ]
+    },
+    {
+      "id": "buck",
+      "title": "直接回放同步降压实验",
+      "keywords": [
+        "buck-lab",
+        "降压",
+        "回放",
+        "开关",
+        "电感",
+        "解析参考"
+      ],
+      "blocks": [
+        {
+          "kind": "step",
+          "text": "在教学实验台下方点「导出同步降压实验…」，选择一个父目录。程序会新建 buck-lab。若已经存在同名文件夹，请另选位置。"
+        },
+        {
+          "kind": "step",
+          "text": "关闭教学实验台，在插件中心打开 Recordings。依次选择 buck.vvp.json 和 buck-reference.csv，点「播放」。"
+        },
+        {
+          "kind": "step",
+          "text": "逐帧比较 24 µs 和 25 µs。开关节点电压 sw_v 从接近 24 V 跳到略低于 0 V，电感电流 i 和输出电压 v 在切换瞬间连续。"
+        },
+        {
+          "kind": "p",
+          "text": "要计算自己的模型结果，在 Simulation 依次打开 buck.circuit.json 和 buck.csv。将 sw_v、i、v 映射到 buck.vvp.json 内同 ID 的信号，就能对照同一张设备图。"
+        },
+        {
+          "kind": "note",
+          "text": "参考记录共 20,001 个时刻，覆盖 0 至 20 ms。三路读数均由解析解生成。若旧版实验目录只有两个文件，请换一个父目录重新导出。"
+        }
+      ]
+    },
+    {
+      "id": "pairs",
+      "title": "为其他插件导出成对文件",
+      "keywords": [
+        "保存到新文件",
+        "教程",
+        "导出",
+        "CSV",
+        "计算图",
+        "Logic",
+        "Simulation"
+      ],
+      "blocks": [
+        {
+          "kind": "p",
+          "text": "在下拉列表选择一种文件，点「保存到新文件…」。每次只保存一项。重复操作，按用途取一对文件。"
+        },
+        {
+          "kind": "p",
+          "text": "Recordings 先选 pulse.vvp.json，再选 synthetic-recording.csv。长表保留了 8 个信号在 0 至 80 ms 的读数。"
+        },
+        {
+          "kind": "p",
+          "text": "Simulation 先选 pulse.circuit.json，再选 synthetic-pulse.csv。只打开波形 CSV 可进入一阶 RC 分析，时间常数用 0.01 s，初始电压用 0 V。"
+        },
+        {
+          "kind": "p",
+          "text": "Logic 先选 pulse.logic.json，再载入 pulse-inputs.json，计算 10 ms 时刻的电阻压降和电流。"
+        },
+        {
+          "kind": "note",
+          "text": "保存教学工程只会写入结构。若重开后显示「未采样」，请在 Recordings 同时选择配套长表。"
+        }
+      ]
+    }
+  ]
+}

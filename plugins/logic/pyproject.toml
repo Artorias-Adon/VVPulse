@@ -15,4 +15,8 @@ dependencies = ["vvpulse>=2.0.0.dev1,<3"]
 logic = "vvpulse_logic:provider"
 
 [tool.setuptools]
+include-package-data = false
 packages = ["vvpulse_logic"]
+
+[tool.setuptools.package-data]
+vvpulse_logic = ["help/index.json", "help/overview.png", "help/intro.mp4"]

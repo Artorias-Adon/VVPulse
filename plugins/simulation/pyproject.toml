@@ -15,4 +15,8 @@ dependencies = ["vvpulse>=2.0.0.dev1,<3"]
 simulation = "vvpulse_simulation:provider"
 
 [tool.setuptools]
+include-package-data = false
 packages = ["vvpulse_simulation"]
+
+[tool.setuptools.package-data]
+vvpulse_simulation = ["help/index.json", "help/overview.png", "help/intro.mp4"]

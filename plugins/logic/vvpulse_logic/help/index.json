@@ -1,0 +1,111 @@
+{
+  "schema": "vvpulse.help/1",
+  "id": "logic",
+  "title": "Logic 逻辑计算图",
+  "summary": "用一组数值执行一次算术计算，检查变量、运算顺序与输出。更改输入后可以手动复算。",
+  "topics": [
+    {
+      "id": "start",
+      "title": "计算压降和电流",
+      "keywords": [
+        "输入",
+        "JSON",
+        "计算并预览",
+        "教学",
+        "电流",
+        "电阻"
+      ],
+      "blocks": [
+        {
+          "kind": "p",
+          "text": "在 Teaching 的导出列表中分别保存计算图和计算图输入。已有自己的计算图时，可直接使用。"
+        },
+        {
+          "kind": "step",
+          "text": "打开 Logic，先选择 pulse.logic.json。上方编辑框会列出待填的输入项。"
+        },
+        {
+          "kind": "step",
+          "text": "点「选择输入 JSON…」，选择 pulse-inputs.json。也可以直接把每个 null 换成一个有限数值。"
+        },
+        {
+          "kind": "step",
+          "text": "点「计算并预览」。输入约 3 V，输出约 1.89 V，电阻为 1,000 Ω，所得压降约 1.11 V，电流约 0.00111 A。"
+        },
+        {
+          "kind": "step",
+          "text": "点「在工作台查看」，分别选中输入量和计算结果两个节点。"
+        },
+        {
+          "kind": "image",
+          "text": "上方是三项输入，下方的 drop_v 表示压降，current_a 表示以安培计的电流。",
+          "file": "overview.png"
+        },
+        {
+          "kind": "video",
+          "text": "保持两端电压不变，把电阻从 1,000 Ω 改为 500 Ω，再次计算电流。",
+          "file": "intro.mp4"
+        },
+        {
+          "kind": "note",
+          "text": "输入发生变化后，旧结果会自动清空。请重新点「计算并预览」。工作台时间戳 0 表示一次离线求值。"
+        }
+      ]
+    },
+    {
+      "id": "format",
+      "title": "区分计算图和输入文件",
+      "keywords": [
+        "schema",
+        "nodes",
+        "inputs",
+        "outputs",
+        "logic.json",
+        "公式"
+      ],
+      "blocks": [
+        {
+          "kind": "p",
+          "text": "计算图是 UTF-8 JSON 对象。schema 为 vvpulse.logic/1，inputs 列出输入 ID，nodes 描述运算节点，outputs 列出要显示的结果 ID。"
+        },
+        {
+          "kind": "p",
+          "text": "const 节点使用数值字段 value。add、sub、mul、div 节点使用 args，按顺序填写两个操作数 ID。减法和除法要特别注意左右顺序。"
+        },
+        {
+          "kind": "p",
+          "text": "输入文件只包含输入名和对应数字。键必须与 inputs 完全匹配，区分大小写。单位由设计计算图的人约定，程序不会推导单位或换算量程。"
+        }
+      ]
+    },
+    {
+      "id": "errors",
+      "title": "定位计算错误",
+      "keywords": [
+        "除零",
+        "空值",
+        "失败",
+        "循环依赖",
+        "C99"
+      ],
+      "blocks": [
+        {
+          "kind": "p",
+          "text": "如果编辑框仍有 null、带引号的数字或布尔值，请改为数字。小数点使用英文句点，不要给数字加单位或千位分隔符。"
+        },
+        {
+          "kind": "p",
+          "text": "检查分母是否为零、运算是否溢出。输入和节点共用一套 ID，不能重名、引用未知变量或形成循环。所有节点都会执行，即使没有出现在输出列表里。"
+        },
+        {
+          "kind": "p",
+          "text": "源码安装后，可在同一 Python 环境运行 python -m vvpulse_logic validate pulse.logic.json --json 检查结构。需要导出时可用 python -m vvpulse_logic export pulse.logic.json result.c，目标须为新文件。"
+        },
+        {
+          "kind": "note",
+          "text": "计算图没有时间推进和状态反馈。保留原始计算图与输入文件才能复算，导出的 C99 函数需要调用方另行编译和验证。"
+        }
+      ]
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import hashlib
 import runpy
 import stat
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from zipfile import ZipFile
@@ -25,6 +26,7 @@ def stage_fixture(stage):
         root = stage / "components" / name
         info = f"{package}-{VERSION}.dist-info"
         files = {f"{package}/{module}.py": b"# synthetic\n" for module in modules}
+        files.update({f"{package}/help/{item}": b"test" for item in bundle["HELP_FILES"]})
         files.update({
             f"{info}/METADATA": f"Name: vvpulse-{name}\nVersion: {VERSION}\n".encode(),
             f"{info}/entry_points.txt": f"[vvpulse.providers]\n{name} = {package}:provider\n".encode(),
@@ -90,7 +92,8 @@ class BundleTests(unittest.TestCase):
             make_components(self.stage)
 
     def test_disallow_hidden_or_unexpected_data(self):
-        for name in ("personal.py", ".env", "raw.csv", "token.txt", "direct_url.json"):
+        for name in ("personal.py", ".env", "raw.csv", "token.txt", "direct_url.json",
+                     "help/screenshot.png", "help/extra.mp4", "help/data.txt"):
             file = self.teaching / name
             file.write_bytes(b"fixture")
             with self.assertRaises(ValueError):
@@ -133,6 +136,16 @@ class BundleTests(unittest.TestCase):
         self.assertNotIn("remove-components.iss", section)
         self.assertNotIn("*", section)
         self.assertNotIn("filesandordirs", section)
+
+    def test_wheel_data_whitelist_matches_offline_packages(self):
+        packages = [(ROOT, "vvpulse")]
+        packages += [(ROOT / "plugins" / name, f"vvpulse_{name}") for name in MODULES]
+        for root, package in packages:
+            with self.subTest(package=package):
+                data = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["tool"]["setuptools"]
+                self.assertIs(data["include-package-data"], False)
+                self.assertEqual(set(data["package-data"][package]),
+                                 {"help/" + name for name in bundle["HELP_FILES"]})
 
     def test_uninstall_targets_only_staged_component_paths(self):
         root = self.stage / "components"

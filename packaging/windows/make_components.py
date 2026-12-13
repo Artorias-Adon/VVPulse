@@ -14,6 +14,7 @@ BUILD = runpy.run_path(str(Path(__file__).with_name("build.py")))
 STAGE = BUILD["ROOT"] / "dist" / "windows"
 VERSION = BUILD["VERSION"]
 MODULES = BUILD["MODULES"]
+HELP_FILES = set(BUILD["HELP_FILES"])
 METADATA = {"METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", "licenses/LICENSE"}
 
 
@@ -42,10 +43,12 @@ def _component(root: Path, name: str) -> dict[str, bytes]:
     info = f"{package}-{VERSION}.dist-info"
     modules = {f"{module}.py" for module in MODULES[name]}
     _directory(root, {package, info})
-    _directory(root / package, modules)
+    _directory(root / package, modules | {"help"})
+    _directory(root / package / "help", HELP_FILES)
     _directory(root / info, {item.split("/")[0] for item in METADATA})
     _directory(root / info / "licenses", {"LICENSE"})
     keys = {f"{package}/{file}" for file in modules} | {f"{info}/{file}" for file in METADATA}
+    keys.update(f"{package}/help/{file}" for file in HELP_FILES)
     files = {key: _read(root / key) for key in sorted(keys)}
 
     metadata = BytesParser().parsebytes(files[f"{info}/METADATA"])
@@ -96,6 +99,8 @@ def make_components(stage: Path = STAGE) -> None:
     for name in sorted(MODULES):
         files = _component(root / name, name)
         bundles[name] = _archive(files)
+        if sum(map(len, files.values())) > 8 * 1024**2 or len(bundles[name]) > 4 * 1024**2:
+            raise ValueError(f"Offline component exceeds installer limits: {name}")
         expected.update({key: hashlib.sha256(data).hexdigest() for key, data in files.items()})
 
     checksums = []

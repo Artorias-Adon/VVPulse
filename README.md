@@ -26,6 +26,12 @@ python -m vvpulse
 
 打开已有工程可用 `python -m vvpulse "path/to/project.vvp.json"`。工程文件只保存结构，单独打开时信号显示「未采样」。拖动空白处平移，滚轮缩放，点「适应画面」查看全图。
 
+## 随时查看离线帮助
+
+点击工作台右上角「帮助」或按 **F1**。左侧按工作台和已安装插件列出当前会话可用的主题。按 **Ctrl+F** 搜索标题、正文或关键词。点图片可放大，点「查看演示」播放本地视频。
+
+在插件中心选择一项，点「插件帮助」即可先看用法，无需启动插件。在插件操作窗口里也可按 **F1** 查看对应说明。内置演示配有画面字幕，点「放大观看」可查看细节，按 **Esc** 回到原文。播放组件不可用时仍可阅读图文。[帮助使用与故障排查](docs/installation.md#离线帮助)
+
 ## 从设备组态到电路仿真
 
 **[先看动态设备图](docs/bindings.md)** 只需 Teaching 和 Recordings。打开 Teaching，点「导出同步降压实验…」，选一个父目录。打开 Recordings，依次选新建的 `buck-lab/buck.vvp.json` 和 `buck-lab/buck-reference.csv`，点「播放」查看开关节点电压、电感电流和输出电压。数据来自合成解析参考，无需先建工程。早期预览版的 `buck-lab` 若只有两个文件，请用新版 Teaching 换一个父目录重新导出。
@@ -73,4 +79,4 @@ python -m vvpulse inspect "path/to/project.vvp.json" --json
 python -m vvpulse_simulation import-vvphmi SOURCE.csv DEST.csv --input-column 2 --measured-column 3 --json
 ```
 
-[架构与插件接口](docs/architecture.md) · [电路求解方法](docs/circuit.md) · [路线图](docs/roadmap.md) · [贡献与测试](CONTRIBUTING.md) · [GPL-3.0-or-later](LICENSE)
+[架构与插件接口](docs/architecture.md) · [编写插件帮助](docs/help-authoring.md) · [电路求解方法](docs/circuit.md) · [路线图](docs/roadmap.md) · [贡献与测试](CONTRIBUTING.md) · [GPL-3.0-or-later](LICENSE)

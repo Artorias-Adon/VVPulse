@@ -22,6 +22,12 @@ VVPulse 及随附的可选插件采用 GPL-3.0-or-later。上游代码及二进�
 
 用户可按适用许可修改、替换相关库，并为调试这些修改进行逆向工程。离线组件校验针对可选插件包。安装程序再次运行时可能覆盖本地改动，建议保留修改后的副本和构建记录。
 
+## 帮助视频与 FFmpeg
+
+帮助中心通过 Qt Multimedia 播放本地视频。Windows 预览包包含 PySide6 提供的 Qt 多媒体插件及 FFmpeg 项目贡献者开发的共享库。构建时从实际使用的 `avutil` 读取 FFmpeg 版本和库报告的许可，写入 `licenses/components.txt`。该文件还列出随包的媒体后端及音视频 DLL。请核对实际构建的文件清单和许可，不同 Qt 发行包的配置可能有差别。
+
+可对照 [Qt Multimedia 的许可与归属说明](https://doc.qt.io/qt-6/qtmultimedia-index.html#licenses-and-attributions)、[FFmpeg 许可说明](https://ffmpeg.org/legal.html)和[FFmpeg 源码归档](https://ffmpeg.org/releases/)。若随包库报告 LGPL 2.1 或更高版本，本预览包选用随附的 LGPLv3 条款。重新分发前仍需核对具体 Qt 构建使用的 FFmpeg 源码、补丁和配置，并按适用许可提供对应源码和构建资料。
+
 ## 其他运行时与构建工具
 
 - **CPython** 由 Python Software Foundation 及贡献者提供。安装包的 `licenses/Python.txt` 保留当前解释器随附的许可说明。对应版本可从 [Python 源码发布页](https://www.python.org/downloads/source/) 获取。

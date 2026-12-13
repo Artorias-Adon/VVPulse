@@ -4,7 +4,7 @@ import sys
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
@@ -257,12 +257,7 @@ class _Plugins(QDialog):
     def __init__(self, parent, *, designer=False):
         super().__init__(parent)
         self.access = parent.access
-        candidates = [p for p in parent.providers if not designer or p.id == "designer"]
-        order = {name: index for index, name in enumerate(PLUGIN_USES)}
-        self.providers = sorted(
-            (p for p in candidates if self.access.permits("plugin", p)),
-            key=lambda item: order.get(item.id, len(order)),
-        )
+        self.providers = [p for p in parent.permitted_plugins() if not designer or p.id == "designer"]
         can_install = self.access.permits("install")
         self.setWindowTitle("VVPulse 插件中心")
         self.setObjectName("plugins")
@@ -320,11 +315,21 @@ class _Plugins(QDialog):
             actions.addWidget(_button("添加离线插件…", self.add_component))
         elif can_install and not frozen and self.providers and not designer:
             actions.addWidget(_button("安装说明", self.install_help))
+        self.help_button = _button("插件帮助" if self.providers else "帮助", self.context_help)
+        self.help_button.setAutoDefault(False)
+        self.help_button.setShortcut(QKeySequence("F1"))
+        self.help_button.setToolTip("查看所选插件的离线帮助 · F1")
+        actions.addWidget(self.help_button)
         actions.addStretch()
         actions.addWidget(_button("关闭", self.reject))
         if self.providers:
             actions.addWidget(_button("信任并打开", self.accept, "primary"))
         layout.addLayout(actions)
+
+    def context_help(self):
+        index = self.choices.currentRow() if self.providers else -1
+        key = self.providers[index].id if index >= 0 else "studio"
+        self.parentWidget().show_help(key, self)
 
     def install_help(self):
         help_box = QDialog(self)
@@ -387,6 +392,32 @@ class _ProjectName(QLabel):
         self.setText(self.fontMetrics().elidedText(name, Qt.ElideRight, self.width()))
 
 
+class _PluginHelp(QObject):
+    """Handle unclaimed F1 presses only inside this provider's modal windows."""
+
+    def __init__(self, studio, key):
+        super().__init__()
+        self.studio = studio
+        self.key = key
+
+    def eventFilter(self, target, event):
+        if (event.type() != QEvent.KeyPress or event.key() != Qt.Key_F1
+                or event.modifiers() != Qt.NoModifier or not isinstance(target, QWidget)):
+            return False
+        dialog = QApplication.activeModalWidget()
+        if (not isinstance(dialog, QDialog) or isinstance(dialog, (QMessageBox, QFileDialog))
+                or target.window() is not dialog or self.studio.help_dialog is not None):
+            return False
+        parent = dialog.parentWidget()
+        while parent is not None and parent is not self.studio:
+            parent = parent.parentWidget()
+        if parent is None:
+            return False
+        if not event.isAutoRepeat():
+            self.studio.show_help(self.key, dialog)
+        return True
+
+
 class MainWindow(QMainWindow):
     def __init__(self, runtime=None, providers=None, *, installer=None, access="engineering"):
         super().__init__()
@@ -399,6 +430,7 @@ class MainWindow(QMainWindow):
         self.resize(1200, 760)
         self.setMinimumSize(830, 500)
         self.discovery_error = ""
+        self.help_dialog = None
         try:
             self.providers = () if access == "view" else tuple(
                 sdk.discover() if providers is None else providers)
@@ -447,7 +479,37 @@ class MainWindow(QMainWindow):
         row.addWidget(self.plugins_button)
         self.access_button = _button("权限", self.permissions, "dark")
         row.addWidget(self.access_button)
+        self.help_button = _button("帮助", lambda: self.show_help(), "dark")
+        self.help_button.setShortcut(QKeySequence("F1"))
+        self.help_button.setToolTip("离线帮助中心 · F1")
+        row.addWidget(self.help_button)
         return bar
+
+    def permitted_plugins(self):
+        order = {name: index for index, name in enumerate(PLUGIN_USES)}
+        allowed = (p for p in self.providers if self.access.permits("plugin", p))
+        return tuple(sorted(allowed, key=lambda item: order.get(item.id, len(order))))
+
+    def show_help(self, key="studio", owner=None):
+        if self.help_dialog is not None:
+            self.help_dialog.raise_()
+            return
+        from .help_ui import HelpDialog
+        dialog = HelpDialog(owner or self, self.permitted_plugins(), key)
+        self.help_dialog = dialog
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+
+        def closed():
+            # During QObject destruction Qt may expose a temporary QObject
+            # wrapper as sender. Compare the original dialog instead.
+            if self.help_dialog is dialog:
+                self.help_dialog = None
+
+        dialog.finished.connect(closed)
+        dialog.destroyed.connect(closed)
+        if owner is not None:
+            owner.finished.connect(dialog.close)
+        dialog.open()
 
     def _welcome(self):
         canvas = Canvas()
@@ -631,8 +693,14 @@ class MainWindow(QMainWindow):
             # Directly injected providers have no SDK wrapper.
             if not self.access.audit("plugin", provider):
                 return
+        context = _PluginHelp(self, provider.id)
+        app = QApplication.instance()
+        app.installEventFilter(context)
         try:
-            runtime = provider.open(self)
+            try:
+                runtime = provider.open(self)
+            finally:
+                app.removeEventFilter(context)
             if runtime is not None:
                 self.set_runtime(runtime)
         except Exception as exc:

@@ -15,4 +15,8 @@ dependencies = ["vvpulse>=2.0.0.dev1,<3"]
 designer = "vvpulse_designer:provider"
 
 [tool.setuptools]
+include-package-data = false
 packages = ["vvpulse_designer"]
+
+[tool.setuptools.package-data]
+vvpulse_designer = ["help/index.json", "help/overview.png", "help/intro.mp4"]
