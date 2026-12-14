@@ -1,6 +1,7 @@
 """The VVPulse Studio shell. Projects provide structure, never executable code."""
 
 import sys
+from contextlib import contextmanager
 from html import escape
 from pathlib import Path
 
@@ -22,9 +23,9 @@ MODES = {"offline": "离线", "live": "实时", "replay": "回放", "simulation"
 PLUGIN_USES = {
     "teaching": "教学实验与合成数据",
     "designer": "新建与编辑设备连接图",
-    "simulation": "电路仿真与实测对照",
+    "simulation": "电路仿真、闭环实验与实测对照",
     "recordings": "查看本地录制数据",
-    "logic": "编译与计算逻辑图",
+    "logic": "绘制控制图、单步计算与导出 C99",
     "bridge": "读取本机 VVPhmi 快照",
 }
 
@@ -108,6 +109,10 @@ def _fields(sample):
     return text, SOURCE_TAGS.get(sample.quality, sample.quality), _stamp(sample.timestamp_ns)
 
 
+def _reading(value, unit):
+    return value if unit in ("", "1") else f"{value} {unit}"
+
+
 class SignalList(QAbstractListModel):
     """One row per selected signal. Off-screen nodes require no repaint."""
 
@@ -156,8 +161,8 @@ class SignalList(QAbstractListModel):
                     value, when = str(sample.value), f"{when} ({sample.timestamp_ns} ns)"
                     if sample.quality in SOURCE_TAGS:
                         quality = f"{quality} ({sample.quality})"
-                return escape(f"{signal.name} · {signal.id}\n{value} {signal.unit}\n{quality}  {when}")
-            return f"{signal.name}  {value} {signal.unit}  {quality}  {when}"
+                return escape(f"{signal.name} · {signal.id}\n{_reading(value, signal.unit)}\n{quality}  {when}")
+            return f"{signal.name}  {_reading(value, signal.unit)}  {quality}  {when}"
         return None
 
 
@@ -189,7 +194,7 @@ class _SignalDelegate(QStyledItemDelegate):
         else:
             ink = "#008074" if quality == "good" else "#a75b00"
         draw(quality, width - 90, 7, 90, 13, ink, align=Qt.AlignRight)
-        draw(f"{value} {signal.unit}", 2, 39, width - 159, 16, "#163b57", True)
+        draw(_reading(value, signal.unit), 2, 39, width - 159, 16, "#163b57", True)
         draw(stamp, width - 155, 39, 155, 12, "#5a7288", align=Qt.AlignRight)
         painter.setPen(QColor("#e5edf4"))
         painter.drawLine(0, 83, width, 83)
@@ -419,9 +424,10 @@ class _PluginHelp(QObject):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, runtime=None, providers=None, *, installer=None, access="engineering"):
+    def __init__(self, runtime=None, providers=None, *, installer=None, access="engineering",
+                 capabilities=None):
         super().__init__()
-        self.access = AccessSession(access)
+        self.access = AccessSession(access, capabilities=capabilities)
         self.installer = installer
         self.setObjectName("studio")
         self.setStyleSheet(STYLE)
@@ -432,11 +438,14 @@ class MainWindow(QMainWindow):
         self.discovery_error = ""
         self.help_dialog = None
         try:
-            self.providers = () if access == "view" else tuple(
+            available = () if access == "view" else tuple(
                 sdk.discover() if providers is None else providers)
         except sdk.PluginError as exc:
-            self.providers = ()
+            available = ()
             self.discovery_error = str(exc)
+        self._capabilities = sdk.CapabilitySession(self.access, available)
+        self.destroyed.connect(self._capabilities.close)
+        self._plugin_stack = []
         self.runtime = None
         self.node_id = None
         body = QWidget()
@@ -484,6 +493,15 @@ class MainWindow(QMainWindow):
         self.help_button.setToolTip("离线帮助中心 · F1")
         row.addWidget(self.help_button)
         return bar
+
+    @property
+    def providers(self):
+        return self._capabilities.providers
+
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        if event.isAccepted():
+            self._capabilities.close()
 
     def permitted_plugins(self):
         order = {name: index for index, name in enumerate(PLUGIN_USES)}
@@ -685,6 +703,43 @@ class MainWindow(QMainWindow):
             except (OSError, ProjectError) as exc:
                 self._warning("无法打开工程", exc)
 
+    @contextmanager
+    def _plugin_context(self, provider):
+        # Qt runs the most recently installed filter first. Leaving a nested
+        # editor restores the parent's F1 scope, including on cancellation.
+        app = QApplication.instance()
+        context = _PluginHelp(self, provider.id)
+        self._plugin_stack.append(provider)
+        app.installEventFilter(context)
+        try:
+            yield
+        finally:
+            app.removeEventFilter(context)
+            self._plugin_stack.pop()
+
+    def _confirm_capability(self, key):
+        caller = self._plugin_stack[-1].id if self._plugin_stack else None
+        source = caller.title() if caller in PLUGIN_USES else ("当前插件" if caller else "Studio")
+        plugin = key[0].title()
+        spec = self.access.capabilities[key]
+        owner = QApplication.activeModalWidget()
+        if owner is None or not self.isAncestorOf(owner):
+            owner = self
+        return QMessageBox.question(
+            owner, "确认插件功能",
+            f"{source} 请求使用 {plugin} 的「{spec.title}」功能。\n{spec.purpose}\n\n"
+            f"{plugin} 将以当前系统用户的权限运行。确认信任来源后，{source} 可在本窗口重复使用这项功能。"
+            "收紧权限仍会限制后续调用。是否允许？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes
+
+    def request_capability(self, provider_id, feature, version):
+        return self._capabilities.request(
+            provider_id, feature, version, confirm=self._confirm_capability,
+            editor_context=self._plugin_context,
+            caller=self._plugin_stack[-1] if self._plugin_stack else None,
+        )
+
     def _open_provider(self, provider):
         if not self.access.permits("plugin", provider):
             self.access.audit("plugin", provider)
@@ -693,16 +748,14 @@ class MainWindow(QMainWindow):
             # Directly injected providers have no SDK wrapper.
             if not self.access.audit("plugin", provider):
                 return
-        context = _PluginHelp(self, provider.id)
-        app = QApplication.instance()
-        app.installEventFilter(context)
         try:
-            try:
+            with self._plugin_context(provider):
                 runtime = provider.open(self)
-            finally:
-                app.removeEventFilter(context)
             if runtime is not None:
-                self.set_runtime(runtime)
+                if self.access.permits("plugin", provider):
+                    self.set_runtime(runtime)
+                else:
+                    self.access.audit("plugin", provider)
         except Exception as exc:
             self._warning("插件打开失败", f"{provider.title}\n{exc}")
 

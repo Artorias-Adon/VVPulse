@@ -7,7 +7,7 @@ from math import expm1, hypot, isfinite, sqrt
 from pathlib import Path
 
 MAX_ROWS = 100_000
-SYNTHETIC_ORIGINS = ("synthetic", "synthetic_analytic")
+SYNTHETIC_ORIGINS = ("synthetic", "synthetic_analytic", "synthetic_loop")
 
 
 def synthetic_marker(*values: str) -> str:

@@ -372,12 +372,19 @@ class Diagram:
             raise ValueError("文件超过 1 MiB")
         try:
             obj = json.loads(data.decode("utf-8-sig"), object_pairs_hook=sim._unique)
-            if not isinstance(obj, dict):
-                raise ValueError("文件不是电路模型或原理图")
-            if obj.get("schema") == sim.SCHEMA:
-                return cls.from_circuit(sim.compile_circuit(obj))
-            if obj.pop("schema", None) != SCHEMA or set(obj) != set(cls.__dataclass_fields__):
-                raise ValueError("原理图版本或字段不正确")
+        except RecursionError as exc:
+            raise ValueError("原理图 JSON 嵌套过深") from exc
+        if isinstance(obj, dict) and obj.get("schema") == sim.SCHEMA:
+            return cls.from_circuit(sim.compile_circuit(obj))
+        return cls.from_dict(obj)
+
+    @classmethod
+    def from_dict(cls, obj: object) -> Diagram:
+        """Validate a draft without mutating the caller's JSON document."""
+        if (not isinstance(obj, dict) or obj.get("schema") != SCHEMA
+                or obj.keys() != {"schema", *cls.__dataclass_fields__}):
+            raise ValueError("原理图版本或字段不正确")
+        try:
             for field in ("parts", "wires", "labels", "probes"):
                 if not isinstance(obj[field], list):
                     raise ValueError(f"{field} 必须为数组")
@@ -390,12 +397,22 @@ class Diagram:
         except (TypeError, KeyError, RecursionError, OverflowError) as exc:
             raise ValueError("原理图包含未知字段或无效引用") from exc
 
+    def to_dict(self) -> dict:
+        """Return ordinary JSON arrays, including the editable wire and pin layout."""
+        return {
+            "schema": SCHEMA, "name": self.name, "ground": self.ground,
+            "parts": [asdict(part) for part in self.parts],
+            "wires": [list(pair) for pair in self.wires],
+            "labels": [list(pair) for pair in self.labels],
+            "probes": [asdict(probe) for probe in self.probes],
+        }
+
     def save(self, path, *, runnable=False):
         if runnable:
             self.compile()
             data = self.model()
         else:
-            data = {"schema": SCHEMA, **asdict(self)}
+            data = self.to_dict()
         text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         if len(text.encode("utf-8")) > sim.MAX_FILE_BYTES:
             raise ValueError("文件超过 1 MiB")

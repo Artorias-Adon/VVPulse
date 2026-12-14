@@ -386,6 +386,72 @@ def _columns(data, keys, count, *, exact):
     return result
 
 
+class _Transient:
+    """One run's circuit state. The scheduler owns the clock and drive columns."""
+
+    def __init__(self, circuit: Circuit, inputs, substeps: int, method: str, cancel: Event | None):
+        plan = self.plan = _plan(circuit)
+        self.substeps = substeps
+        self.trapezoidal = method == "trapezoidal"
+        self.cancel = cancel
+        self.factor = lru_cache(maxsize=LU_CACHE_SIZE)(plan.factor)
+        self.rhs = plan.rhs.copy()
+        self.drive_slots = [(slot, inputs[key], key) for slot, key in plan.inputs]
+        self.gate_slots = [(bit, inputs[key], key) for key, bit in plan.gate_bits.items()]
+        self.gates = 0
+        self.solution = None
+
+    def advance(self, interval_ns: int) -> None:
+        """Integrate the previous right limit up to the next event's left limit."""
+        if not self.plan.dynamic:
+            return
+        rhs, solution = self.rhs, self.solution
+        lu, history = self.factor(interval_ns, self.gates, self.substeps, self.trapezoidal)
+        for _ in range(self.substeps):
+            if self.cancel is not None and self.cancel.is_set():
+                raise CancelledError()
+            if history:
+                # At a switch use the new right limit, never the pre-switch derivative.
+                for slot, p, n, coefficient in history:
+                    rhs[slot] += coefficient * (solution[p] - solution[n])
+                    if not math.isfinite(rhs[slot]):
+                        raise ValueError("梯形积分历史项超出有限数范围，请减小步长")
+            solution = lu.solve(rhs)
+            for slot, p, n in self.plan.states:
+                rhs[slot] = solution[p] - solution[n]
+                if not math.isfinite(rhs[slot]):
+                    raise ValueError("储能状态超出有限数范围")
+        self.solution = solution
+
+    def switch(self, index: int) -> None:
+        """Apply all changes together, keeping capacitor voltage and inductor current."""
+        rhs = self.rhs
+        changed = False
+        for slot, series, key in self.drive_slots:
+            sample = _number(series[index], key)
+            changed |= rhs[slot] != sample
+            rhs[slot] = sample
+        gates = 0
+        for bit, series, key in self.gate_slots:
+            state = series[index]
+            if type(state) not in (bool, int, float) or state not in (0, 1):
+                raise ValueError(f"门控通道 {key} 第 {index + 1} 点仅允许布尔值或数值 0、1")
+            if state:
+                gates |= bit
+        if self.solution is None or changed or self.gates != gates:
+            self.gates = gates
+            instantaneous = self.factor(0, gates, self.substeps)[0] if gates else self.plan.initial
+            self.solution = instantaneous.solve(rhs)
+
+    def record(self, outputs) -> None:
+        solution = self.solution
+        for key, p, n in self.plan.outputs:
+            value = solution[p] - solution[n]
+            if not math.isfinite(value):
+                raise ValueError(f"探针 {key} 的输出超出有限范围")
+            outputs[key].append(value)
+
+
 def simulate(
     circuit: Circuit,
     times_ns: Sequence[int],
@@ -402,7 +468,6 @@ def simulate(
         raise ValueError("请先编译电路")
     if type(method) is not str or method not in METHODS:
         raise ValueError("积分方法须为 be 或 trapezoidal")
-    trapezoidal = method == "trapezoidal"
     if not isinstance(times_ns, Sequence) or not 2 <= len(times_ns) <= MAX_ROWS:
         raise ValueError(f"需要 2 至 {MAX_ROWS} 个采样点")
     if type(substeps) is not int or not 1 <= substeps <= MAX_SUBSTEPS:
@@ -424,58 +489,16 @@ def simulate(
     errors = {key: [] for key in observed}
     rmse = {key: 0.0 for key in observed}
     root_count = math.sqrt(count)
-    plan = _plan(circuit)
-    factor = lru_cache(maxsize=LU_CACHE_SIZE)(plan.factor)
-    rhs = plan.rhs.copy()
-    drive_slots = [(slot, inputs[key], key) for slot, key in plan.inputs]
-    gate_slots = [(bit, inputs[key], key) for key, bit in plan.gate_bits.items()]
-    gates = 0
-    solution = None
+    state = _Transient(circuit, inputs, substeps, method, cancel)
     if progress:
         progress(0, count)
     for index, t in enumerate(times):
         if cancel is not None and cancel.is_set():
             raise CancelledError()
-        if index and plan.dynamic:
-            # RHS still contains the preceding sources and storage states.
-            lu, history = factor(t - times[index - 1], gates, substeps, trapezoidal)
-            for _ in range(substeps):
-                if cancel is not None and cancel.is_set():
-                    raise CancelledError()
-                if history:
-                    # Use the previous substep's solution. At a switching instant
-                    # this is the new right limit, never the pre-switch derivative.
-                    for slot, p, n, coefficient in history:
-                        rhs[slot] += coefficient * (solution[p] - solution[n])
-                        if not math.isfinite(rhs[slot]):
-                            raise ValueError("梯形积分历史项超出有限数范围，请减小步长")
-                solution = lu.solve(rhs)
-                for slot, p, n in plan.states:
-                    rhs[slot] = solution[p] - solution[n]
-                    if not math.isfinite(rhs[slot]):
-                        raise ValueError("储能状态超出有限数范围")
-        changed = False
-        for slot, series, key in drive_slots:
-            sample = _number(series[index], key)
-            changed |= rhs[slot] != sample
-            rhs[slot] = sample
-        next_gates = 0
-        for bit, series, key in gate_slots:
-            state = series[index]
-            if type(state) not in (bool, int, float) or state not in (0, 1):
-                raise ValueError(f"门控通道 {key} 第 {index + 1} 点仅允许布尔值或数值 0、1")
-            if state:
-                next_gates |= bit
-        if solution is None or changed or gates != next_gates:
-            # Recompute algebraic variables without advancing capacitor V or inductor I.
-            gates = next_gates
-            instantaneous = factor(0, gates, substeps)[0] if gates else plan.initial
-            solution = instantaneous.solve(rhs)
-        for key, p, n in plan.outputs:
-            value = solution[p] - solution[n]
-            if not math.isfinite(value):
-                raise ValueError(f"探针 {key} 的输出超出有限范围")
-            outputs[key].append(value)
+        if index:
+            state.advance(t - times[index - 1])
+        state.switch(index)
+        state.record(outputs)
         for key, series in observed.items():
             error = outputs[key][-1] - _number(series[index], key)
             errors[key].append(error)

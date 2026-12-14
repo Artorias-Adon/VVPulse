@@ -1,18 +1,35 @@
 # Windows 开发预览安装包
 
-VVPulse 2.0.0.dev1 的 Windows x64 构建面向开发验证。安装包未签名，当前工作流只生成供检查的构建产物。请选择可信来源，运行前核对构建所对应的源码提交。
+VVPulse 2.0.0.dev2 是 Windows x64 开发预览版。安装包未签名。请从项目发布页取得文件，运行前核对来源、版本和校验值。
 
 ## 下载现有预览包
 
-登录 GitHub，打开 [Windows preview installer](https://github.com/Artorias-Adon/VVPulse/actions/workflows/installer.yml)，选择带绿色对勾的成功运行，核对对应提交后展开 **Artifacts**，下载并解压 `VVPulse-Windows-preview-<提交 SHA>`。构建产物保留 7 天。手动构建需要仓库写入权限，下载现有产物无需触发构建。
+打开 [v2.0.0.dev2 预览发行版](https://github.com/Artorias-Adon/VVPulse/releases/tag/v2.0.0.dev2)。项目提供三份附件。
+
+| 附件 | 内容 |
+| --- | --- |
+| `VVPulse-2.0.0.dev2-win-x64-setup.exe` | 默认安装工作台，安装时可勾选插件 |
+| `VVPulse-2.0.0.dev2-offline-plugins.zip` | 可选下载。解压后有六个 `.vvpplugin` 文件和一份用于校验这六个分包的 `SHA256SUMS.txt` |
+| `SHA256SUMS.txt` | 发布页单独提供的校验文件，包含安装程序和整个插件 ZIP 的 SHA-256 |
+
+在下载目录中用 PowerShell 核对文件，比较发布页校验文件中对应文件名之前的 64 位摘要。没有下载插件 ZIP 时跳过第二条。请将插件包解压到新目录，避免与外层的同名校验文件混淆。
+
+```powershell
+Get-FileHash -LiteralPath .\VVPulse-2.0.0.dev2-win-x64-setup.exe -Algorithm SHA256
+Get-FileHash -LiteralPath .\VVPulse-2.0.0.dev2-offline-plugins.zip -Algorithm SHA256
+```
+
+开发者也可登录 GitHub，打开 [Windows preview installer](https://github.com/Artorias-Adon/VVPulse/actions/workflows/installer.yml)，选择成功运行，在 **Artifacts** 下载并解压 `VVPulse-Windows-preview-<提交 SHA>`。这里保留构建时的 `installer/`、`offline/` 两个目录及一份列出安装程序和六个插件相对路径的 `SHA256SUMS.txt`。构建产物保留 7 天。请勿在不同构建之间混用组件。
 
 ## 安装、调整和移除
 
-1. 运行 `VVPulse-2.0.0.dev1-win-x64-setup.exe`。默认安装到当前用户的本地程序目录，可更改到自己有写入权限的独立位置。无需管理员权限。不要使用共享写入目录。
-2. 默认「仅安装工作台」，无需另外安装 Python。选「工作台和全部插件」可安装全部六项。「自定义安装」可分别勾选 Teaching、Simulation、Recordings、Logic、Designer 和 Bridge。要体验[设备组态](designer.md)和[同步降压实验](schematic.md)，建议选装 Designer、Teaching 和 Simulation。
+1. 运行 `VVPulse-2.0.0.dev2-win-x64-setup.exe`。默认安装到当前用户的本地程序目录，可更改到自己有写入权限的独立位置。无需管理员权限。不要使用共享写入目录。
+2. 默认「仅安装工作台」，无需另外安装 Python。选「工作台和全部插件」可安装全部六项。「自定义安装」可分别勾选 Teaching、Simulation、Recordings、Logic、Designer 和 Bridge。体验[闭环降压课](control-lab.md)请选 Teaching、Simulation 和 Logic。编辑设备图需要 Designer，回放完整信号长表需要 Recordings。
 3. 通过开始菜单启动 VVPulse。初次使用可从 Teaching 开始。需要从空白创建连接图时，请选装 Designer 并点「新建工程」。Bridge 只读取本机 VVPhmi 缓存，需要另外勾选会话许可。
-4. 同次构建附有六个可选的 `.vvpplugin` 离线组件包和 `SHA256SUMS.txt`。核对来源和校验值后，在工程模式下点击「插件中心 → 添加离线插件…」。选择一个匹配的组件包，确认后重启。已有组件不会被覆盖。
+4. 若之后需要加装插件，先用解压目录内的校验文件核对所需的 `.vvpplugin`，再在工程模式下点击「插件中心 → 添加离线插件…」。选择单个匹配的组件包，确认后重启。已有组件不会被覆盖。
 5. 也可以关闭 VVPulse，重新运行同版本安装程序，保持原安装位置，通过自定义安装增减组件。请勾选全部需要保留的组件，包括后来离线添加的插件。请勿将个人文件放进安装目录。通过 Windows「已安装的应用」可以卸载。
+
+从 2.0.0.dev1 升级时请先关闭工作台，沿用原位置并勾选全部需要保留的插件。安装程序仅按清单清理 dev1 的旧组件元数据和空目录，替换选中的组件，移除未选组件的已知文件。不会递归清空插件目录。若保留了无法识别的旧文件，完整性检查仍会停用组件，按下方说明恢复。
 
 安装版本在可执行文件旁的 `user-plugins` 下查找组件，不读取系统 Python 已安装的插件，也不会向导入路径添加工作目录或工程所在目录。请不要手动混用 pip 安装或修改安装目录。本版不提供自动更新、远程下载插件或签名校验。
 
@@ -47,11 +64,11 @@ ISCC.exe packaging/windows/VVPulse.iss
 python -B packaging/windows/make_components.py
 ```
 
-首条命令为六个插件分别构建本地 wheel，将主程序冻结为独立目录，并在无组件、逐步加入组件和移除组件后验证入口发现。构建时另行核对临时目录内插件文件的哈希值，加载本地入口及预览模块，并离屏打开教学工作台。输出为 `dist/windows/VVPulse` 和 `dist/windows/components`。已有输出时构建脚本会退出，请先自行保留上一次结果或使用干净的工作区。第二条命令把文件编译为 `dist/windows/installer` 中的安装程序，不会启动安装。
+首条命令为六个插件分别构建本地 wheel，将主程序冻结为独立目录，并在无组件、逐步加入组件和移除组件后验证入口发现。构建探针核对组件清单和哈希，离屏检查帮助媒体、Teaching 导出、Logic 编译、401 拍闭环仿真、Recordings 回放及 Designer 的嵌入编辑能力。输出为 `dist/windows/VVPulse` 和 `dist/windows/components`。已有输出时构建脚本会退出，请保留上一次结果或使用干净的工作区。第二条命令把文件编译为 `dist/windows/installer` 中的安装程序，不会启动安装。
 
 最后一条命令从同一次构建的组件目录生成 `dist/windows/offline/*.vvpplugin`，在 `dist/windows/SHA256SUMS.txt` 写入校验值。不要在生成安装程序和离线组件包之间更改组件文件。
 
-在 GitHub 的 Actions 页选择 **Windows preview installer**，点击 **Run workflow**，选择要构建的分支并运行。任务在 Windows 托管环境检查 ISCC，缺少编译器会明确失败。工作流仅在该临时环境中静默验证默认安装、选装全部插件、缩减到仅教学插件及卸载，还会检查离线组件的移除和无关文件保留。成功后从该次运行的 Artifacts 下载 `VVPulse-Windows-preview-<提交 SHA>`，保留期为 7 天。工作流不会创建 Release。
+在 GitHub 的 Actions 页选择 **Windows preview installer**，点击 **Run workflow**，选择要构建的分支并运行。任务在 Windows 托管环境检查 ISCC，缺少编译器会明确失败。工作流只在该临时环境中静默验证默认安装、选装全部插件、模拟 dev1 旧元数据残留、缩减到仅教学插件及卸载，还会检查离线组件添加、移除和无关文件保留。成功后从该次运行的 Artifacts 下载构建产物。工作流不会自动创建 Release。
 
 ## 分发检查
 

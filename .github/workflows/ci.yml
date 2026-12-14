@@ -77,7 +77,24 @@ jobs:
           assert "PySide6" not in sys.modules and not any(m.startswith("vvpulse_") for m in sys.modules)
           PY
           python -I -m vvpulse_simulation circuit --help
+          python -I -m vvpulse_simulation validate-loop --help
+          python -I -m vvpulse_simulation loop --help
           python -I -m vvpulse_logic --help
+      - name: Verify installed closed-loop lesson without Qt
+        env:
+          VVPULSE_BUILD_CHECK: "1"
+        run: |
+          python -I - <<'PY'
+          import runpy, sys
+          from importlib.metadata import version
+          from vvpulse import __version__
+          from vvpulse.components import COMPONENT_IDS
+          from vvpulse.sdk import discover
+          assert all(version("vvpulse-" + name) == __version__ for name in COMPONENT_IDS)
+          probe = runpy.run_path("packaging/windows/launcher.py")["check_experiment"]
+          assert probe(discover()) is not None
+          assert "PySide6" not in sys.modules and "vvpulse_bridge" not in sys.modules
+          PY
       - name: Install Qt runtime libraries on Linux
         if: runner.os == 'Linux'
         run: |

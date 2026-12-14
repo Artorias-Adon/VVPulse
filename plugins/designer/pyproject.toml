@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vvpulse-designer"
-version = "2.0.0.dev1"
+version = "2.0.0.dev2"
 description = "Offline visual project designer for VVPulse"
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
-dependencies = ["vvpulse>=2.0.0.dev1,<3"]
+dependencies = ["vvpulse>=2.0.0.dev2,<3"]
 
 [project.entry-points."vvpulse.providers"]
 designer = "vvpulse_designer:provider"

@@ -2,10 +2,55 @@
   "schema": "vvpulse.help/1",
   "id": "teaching",
   "title": "Teaching 教学实验台",
-  "summary": "用脉冲和降压两个合成实验了解信号流向，导出可直接用于回放、仿真和计算的配套文件。",
+  "summary": "在脉冲滤波、同步降压和闭环降压三项合成实验中观察采样、开关与反馈，导出仿真、逻辑和设备图的配套文件。",
   "topics": [
     {
       "id": "start",
+      "title": "从目标阶跃观察闭环调节",
+      "keywords": [
+        "闭环实验",
+        "降压",
+        "PI",
+        "PWM",
+        "buck-control",
+        "反馈",
+        "占空比"
+      ],
+      "blocks": [
+        {
+          "kind": "step",
+          "text": "在 Teaching 点「导出闭环降压实验…」，选择父目录。程序会新建 buck-control 并写入六个文件。已有同名目录时请另选位置。"
+        },
+        {
+          "kind": "step",
+          "text": "关闭教学实验台。安装了 Simulation 与 Logic 后，在 Simulation 的「闭环实验」里打开 buck.loop.json。核对插件来源后确认授权，点「校验」和「运行」。"
+        },
+        {
+          "kind": "step",
+          "text": "在「波形对照」选探针 v 和输入 target。10 ms 时，目标从 8 V 升到 12 V。观察输出 duty 如何改变门控，再切到「设备图」拖动滑块，看电感电流和输出电压怎样变化。"
+        },
+        {
+          "kind": "image",
+          "text": "教学实验台的三项合成实验。选择闭环降压课可导出实验、电路、控制图、首拍输入、设备工程和解析参考。",
+          "file": "overview.png"
+        },
+        {
+          "kind": "video",
+          "text": "导出闭环降压实验，随后在 Simulation 中打开 buck.loop.json，比较 10 ms 前后的目标与输出。",
+          "file": "intro.mp4"
+        },
+        {
+          "kind": "p",
+          "text": "单独学习控制器时，在 Logic 中使用 buck.logic.json 和 buck-inputs.json。首拍目标为 8 V，反馈为 0 V，占空比为 0.08。"
+        },
+        {
+          "kind": "note",
+          "text": "buck-check.csv 是独立计算的合成解析参考。每 50 µs 一行，共 401 个时刻。请与电路轨迹按相同时标对照，不能按行号对齐，也不能当成实测记录。"
+        }
+      ]
+    },
+    {
+      "id": "pulse",
       "title": "观察脉冲经过 RC 滤波器",
       "keywords": [
         "教学实验台",
@@ -31,16 +76,6 @@
         {
           "kind": "step",
           "text": "选择示波器，核对通道 1 与滤波输出。再看记录仪，1,000 Hz 对应每 1 ms 一次采样。"
-        },
-        {
-          "kind": "image",
-          "text": "教学实验台。上半部分提供脉冲实验的操作步骤，底部按钮另行导出同步降压实验。",
-          "file": "overview.png"
-        },
-        {
-          "kind": "video",
-          "text": "进入工作台并逐个选择滤波器、示波器和记录仪。",
-          "file": "intro.mp4"
         },
         {
           "kind": "note",

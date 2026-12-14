@@ -136,11 +136,11 @@ int main(void) {
 class PreviewTests(unittest.TestCase):
     def test_cancel_edit_and_preview(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtWidgets import QApplication, QFileDialog
+        from PySide6.QtWidgets import QApplication
         from vvpulse_logic.preview import Preview
 
         app = QApplication.instance() or QApplication([])
-        with patch.object(QFileDialog, "getOpenFileName", return_value=("", "")):
+        with patch("vvpulse_logic.editor.LogicEditor.exec", return_value=0):
             self.assertIsNone(provider.open(None))
         dialog = Preview(None, compile_graph(graph()))
         dialog.calculate()

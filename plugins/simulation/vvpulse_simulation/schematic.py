@@ -517,11 +517,12 @@ class _Fields(QDialog):
 
 
 class SchematicEditor(QDialog):
-    def __init__(self, parent, run_callback, circuit=None):
+    def __init__(self, parent, run_callback, circuit=None, *, sheet=None, for_loop=False):
         super().__init__(parent)
         self.run_callback = run_callback
+        self.for_loop = for_loop
         self.runtime = None
-        self.history = History(Diagram.from_circuit(circuit) if circuit else None)
+        self.history = History(sheet or (Diagram.from_circuit(circuit) if circuit else None))
         self.setObjectName("sheet")
         self.setWindowTitle("VVPulse · 电气原理图")
         self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
@@ -575,7 +576,9 @@ class SchematicEditor(QDialog):
         row.addWidget(_button("打开…", self.load, name="dark", key=QKeySequence.Open))
         row.addWidget(_button("保存草稿…", self.save, name="dark", key=QKeySequence.Save))
         row.addWidget(_button("导出模型…", lambda: self.save(True), name="dark"))
-        row.addWidget(_button("运行仿真", self.run, name="go", key="Ctrl+Return"))
+        if not self.for_loop:
+            row.addWidget(_button("用于闭环…", self.open_loop, name="dark"))
+        row.addWidget(_button("用于实验" if self.for_loop else "运行仿真", self.run, name="go", key="Ctrl+Return"))
         return frame
 
     def _tool(self, key, text):
@@ -947,6 +950,18 @@ class SchematicEditor(QDialog):
             self.history = History()
             self._sync(fit=True)
 
+    def open_loop(self):
+        from .loop_ui import open_loop
+        try:
+            self.sheet.compile()
+        except ValueError as exc:
+            _ask(self, str(exc))
+            return
+        runtime = open_loop(self, circuit=self.sheet.model(), sheet=self.sheet)
+        if runtime is not None and self._leave():
+            self.runtime = runtime
+            self.accept()
+
     def run(self):
         try:
             circuit = self.sheet.compile()
@@ -954,7 +969,7 @@ class SchematicEditor(QDialog):
             _ask(self, str(exc))
             return
         result = self.run_callback(self, circuit)
-        if result is not None and self._leave():
+        if result is not None and (self.for_loop or self._leave()):
             self.runtime = result
             self.accept()
 

@@ -23,6 +23,9 @@ Thumbs.db
 *.schematic.json
 *.circuit.json
 *.logic.json
+*.loop.json
+*.report.json
+*.validation.json
 *.binding.json
 *.vvpplugin
 *.csv

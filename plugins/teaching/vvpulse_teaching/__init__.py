@@ -2,8 +2,9 @@
 
 import csv
 import json
-from contextlib import ExitStack, suppress
-from math import cos, exp, sin, sqrt
+from contextlib import ExitStack, contextmanager, suppress
+from fractions import Fraction
+from math import ceil, cos, exp, sin, sqrt
 import os
 from pathlib import Path
 
@@ -160,8 +161,8 @@ def _buck_project():
     )
 
 
-def _buck_rows(reference=None):
-    """Analytic transition for this fixed underdamped network, independent of Simulation."""
+def _buck_dynamics():
+    """Exact state transitions of the teaching circuit under each held gate state."""
     rt = _RON * _ROFF / (_RON + _ROFF)
     # Complementary gates keep Rt fixed. Only the Thevenin voltage changes.
     steady = []
@@ -173,11 +174,20 @@ def _buck_rows(reference=None):
     a11, a12, a21, a22 = -rt / _L, -1 / _L, 1 / _C, -1 / (_LOAD * _C)
     a = (a11 + a22) / 2
     w = sqrt(a11 * a22 - a12 * a21 - a * a)
-    dt = 1e-6
-    envelope = exp(a * dt)
-    sine, cosine = envelope * sin(w * dt) / w, envelope * cos(w * dt)
-    m11, m12 = cosine + sine * (a11 - a), sine * a12
-    m21, m22 = sine * a21, cosine + sine * (a22 - a)
+
+    def transition(ns):
+        dt = ns / 1_000_000_000
+        envelope = exp(a * dt)
+        sine, cosine = envelope * sin(w * dt) / w, envelope * cos(w * dt)
+        return cosine + sine * (a11 - a), sine * a12, sine * a21, cosine + sine * (a22 - a)
+
+    return rt, steady, transition
+
+
+def _buck_rows(reference=None):
+    """Analytic transition for this fixed underdamped network, independent of Simulation."""
+    rt, steady, transition = _buck_dynamics()
+    m11, m12, m21, m22 = transition(1000)
     current = voltage = 0.0
     for us in range(20_001):
         high = int(us % 50 < 25)
@@ -194,31 +204,109 @@ def _buck_rows(reference=None):
         voltage = v_eq + m21 * di + m22 * dv
 
 
-def export_buck(folder: Path) -> None:
-    """Export both analysis and replay pairs to a new directory only."""
+_PERIOD_NS, _STEP_NS, _END_NS = 50_000, 10_000_000, 20_000_000
+_KP, _KI_STEP = 0.01, 0.0025
+_FIRST_V, _FINAL_V = 8, 12
+
+
+def control_experiment() -> dict:
+    """Build a fresh experiment as data only. Teaching has no other plugin dependencies."""
+    circuit = _buck_model()
+    circuit["name"] = "同步降压 · 闭环仿真"
+    logic = {
+        "schema": "vvpulse.logic/2", "name": "离散 PI 调节器", "sample_ns": _PERIOD_NS,
+        "inputs": ["target", "sense"], "input_units": {"target": "V", "sense": "V"},
+        "nodes": [
+            {"id": "error", "op": "sub", "args": ["target", "sense"]},
+            {"id": "kp", "op": "const", "value": _KP},
+            {"id": "ki_step", "op": "const", "value": _KI_STEP},
+            {"id": "p", "op": "mul", "args": ["error", "kp"]},
+            {"id": "delta", "op": "mul", "args": ["error", "ki_step"]},
+            {"id": "state", "op": "delay", "args": ["limited"], "initial": 0},
+            {"id": "next", "op": "add", "args": ["state", "delta"]},
+            {"id": "limited", "op": "clamp", "args": ["next"], "min": 0, "max": 1},
+            {"id": "sum", "op": "add", "args": ["p", "state"]},
+            {"id": "duty", "op": "clamp", "args": ["sum"], "min": 0, "max": 1},
+        ],
+        "outputs": ["duty"], "output_units": {"duty": "1"},
+    }
+    project = Project(
+        "同步降压 · 闭环教学",
+        (Node("ref", "目标设定", 110, 110, "控制器"),
+         Node("pi", "PI 调节器", 400, 110, "控制器"),
+         Node("sw", "开关节点", 690, 110, "变换器"),
+         Node("L", "电感", 690, 300, "电感"),
+         Node("out", "输出负载", 400, 300, "直流")),
+        (Link("ref", "pi", "给定"), Link("pi", "sw", "PWM"),
+         Link("sw", "L", "输入"), Link("L", "out", "输出"), Link("out", "pi", "反馈")),
+        (Signal("target", "ref", "目标值", "V"), Signal("duty", "pi", "占空比", "1"),
+         Signal("sense", "pi", "采样反馈", "V"), *_buck_project().signals),
+    )
+    return {
+        "schema": "vvpulse.loop/1", "name": "同步降压 · PI 闭环实验",
+        "circuit": circuit, "logic": logic,
+        "settings": {"duration_ns": _END_NS, "step_ns": 2000, "substeps": 2, "method": "trapezoidal"},
+        "inputs": {
+            "target": {"initial": float(_FIRST_V), "at_ns": _STEP_NS, "value": float(_FINAL_V)},
+            "sense": {"probe": "v"},
+        },
+        "drives": {"gate_high": {"pwm": "duty", "invert": False},
+                   "gate_low": {"pwm": "duty", "invert": True}},
+        "workspace": {
+            "project": project.to_dict(),
+            "targets": {"v": "v", "i": "i", "sw_v": "sw_v"},
+            "input_targets": {"target": "target", "sense": "sense"},
+            "output_targets": {"duty": "duty"},
+        },
+    }
+
+
+def _control_rows():
+    """Independent PI recursion and analytic piecewise solution, sampled before switching."""
+    _, steady, transition = _buck_dynamics()
+    current = voltage = integral = 0.0
+    for ns in range(0, _END_NS + 1, _PERIOD_NS):
+        yield f"0.{ns:09d}", voltage, current, "synthetic_analytic"
+        if ns == _END_NS:
+            break
+        error = (_FIRST_V if ns < _STEP_NS else _FINAL_V) - voltage
+        duty = min(1.0, max(0.0, integral + _KP * error))
+        integral = min(1.0, max(0.0, integral + _KI_STEP * error))
+        high = ceil(Fraction(str(duty)) * _PERIOD_NS)
+        for gate, length in ((1, high), (0, _PERIOD_NS - high)):
+            if not length:
+                continue
+            i_eq, v_eq, _ = steady[gate]
+            di, dv = current - i_eq, voltage - v_eq
+            m11, m12, m21, m22 = transition(length)
+            current = i_eq + m11 * di + m12 * dv
+            voltage = v_eq + m21 * di + m22 * dv
+
+
+@contextmanager
+def _new_lab(folder: Path):
+    """Keep ownership of created files until every stream has closed successfully."""
     folder.mkdir()
     folder_id = folder.lstat()
     created = []
     complete = False
 
     def create(name, newline=None):
+        if not os.path.samestat(folder_id, folder.lstat()):
+            raise OSError("实验目录已变更")
         path = folder / name
         stream = files.enter_context(path.open("x", encoding="utf-8", newline=newline))
         created.append((path, os.fstat(stream.fileno())))
         return stream
 
+    def document(name, content):
+        stream = create(name)
+        json.dump(content, stream, ensure_ascii=False, allow_nan=False, indent=2)
+        stream.write("\n")
+
     try:
         with ExitStack() as files:
-            for name, content in (("buck.circuit.json", _buck_model()),
-                                  ("buck.vvp.json", _buck_project().to_dict())):
-                stream = create(name)
-                json.dump(content, stream, ensure_ascii=False, indent=2)
-                stream.write("\n")
-            writer = csv.writer(create("buck.csv", newline=""))
-            reference = csv.writer(create("buck-reference.csv", newline=""))
-            writer.writerow(("time_s", "gate_high", "gate_low", "measured_v", "origin"))
-            reference.writerow(("time_ns", "signal", "value", "quality"))
-            writer.writerows(_buck_rows(reference))
+            yield document, create
         complete = True
     finally:
         if not complete:
@@ -229,6 +317,32 @@ def export_buck(folder: Path) -> None:
             with suppress(OSError):
                 if os.path.samestat(folder_id, folder.lstat()):
                     folder.rmdir()  # Only succeeds if no unrelated files remain.
+
+
+def export_buck(folder: Path) -> None:
+    """Export both analysis and replay pairs to a new directory only."""
+    with _new_lab(folder) as (document, create):
+        document("buck.circuit.json", _buck_model())
+        document("buck.vvp.json", _buck_project().to_dict())
+        writer = csv.writer(create("buck.csv", newline=""))
+        reference = csv.writer(create("buck-reference.csv", newline=""))
+        writer.writerow(("time_s", "gate_high", "gate_low", "measured_v", "origin"))
+        reference.writerow(("time_ns", "signal", "value", "quality"))
+        writer.writerows(_buck_rows(reference))
+
+
+def export_control(folder: Path) -> None:
+    """Export the closed-loop lesson and a separate, synthetic analytic reference."""
+    with _new_lab(folder) as (document, create):
+        experiment = control_experiment()
+        document("buck.loop.json", experiment)
+        document("buck.logic.json", experiment["logic"])
+        document("buck-inputs.json", {"target": _FIRST_V, "sense": 0})
+        document("buck.vvp.json", experiment["workspace"]["project"])
+        document("buck.circuit.json", experiment["circuit"])
+        check = csv.writer(create("buck-check.csv", newline=""))
+        check.writerow(("time_s", "measured_v", "measured_i", "origin"))
+        check.writerows(_control_rows())
 
 
 EXPORTS = (
@@ -250,34 +364,62 @@ EXPORTS = (
 class Teaching:
     id = "teaching"
     title = "教学实验台"
-    description = "从脉冲滤波实验认识信号流向与采样，或导出同步降压电路和合成解析参考。"
+    description = "用合成数据观察脉冲滤波、同步降压和 PI 闭环调节，导出电路、逻辑图、设备工程和解析参考。"
 
     def open(self, parent: object) -> Runtime | None:
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import (
             QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
-            QPushButton, QVBoxLayout,
+            QFrame, QPushButton, QScrollArea, QVBoxLayout, QWidget,
         )
 
         runtime = bench()
         dialog = QDialog(parent)
         dialog.setObjectName("teachingPreview")
-        dialog.setStyleSheet("QDialog#teachingPreview { background: white; }"
-                             "QLabel#guide { background: #eaf5f5; color: #156862; padding: 10px; }")
+        dialog.setStyleSheet(
+            "QDialog#teachingPreview, QWidget#lessons, QScrollArea { background: white; }"
+            "QLabel { color: #25435f; font-size: 14px; }"
+            "QLabel#lesson { font-size: 16px; font-weight: 600; color: #143652; }"
+            "QLabel#guide { background: #eaf5f5; color: #156862; padding: 8px; border-radius: 5px; }"
+            "QLabel#status { color: #006d66; font-weight: 600; }"
+            "QPushButton, QComboBox { min-height: 23px; padding: 4px 10px; font-size: 13px; }"
+            "QPushButton { background: white; border: 1px solid #b8ccd7; border-radius: 5px; color: #17445d; }"
+            "QPushButton:hover, QPushButton:focus { background: #e9f6f7; border-color: #56999c; }"
+            "QPushButton#primary { color: white; background: #007871; border-color: #007871; }"
+            "QPushButton#primary:hover { background: #00665f; }"
+        )
         dialog.setWindowTitle(self.title)
-        dialog.setMinimumWidth(490)
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(22, 18, 22, 20)
-        layout.setSpacing(12)
-        layout.addWidget(QLabel("<h2>脉冲经过滤波器后发生了什么？</h2>"))
-        layout.addWidget(QLabel(
-            "教学合成数据  ·  10 ms 时刻  ·  离线快照\n\n"
-            "1    选择脉冲源，查看触发后的电压和脉宽。\n"
-            "2    沿输入连线找到 RC 滤波器。经过一个时间常数，\n"
-            "      理想输出约为输入的 63.2%。核对示波器读数。\n"
-            "3    在记录仪查看采样率，算一算一个时间常数内有几个采样间隔。"
-        ))
-        layout.addWidget(QLabel("直接进入工作台即可开始。若要继续实验，可选文件导出。"))
+        dialog.setMinimumSize(460, 300)
+        available = dialog.screen().availableGeometry()
+        dialog.resize(min(632, available.width() - 48), min(478, available.height() - 64))
+        outer = QVBoxLayout(dialog)
+        outer.setContentsMargins(20, 16, 20, 16)
+        outer.setSpacing(8)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        panel = QWidget()
+        panel.setObjectName("lessons")
+        scroll.setWidget(panel)
+        outer.addWidget(scroll, 1)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 4, 0)
+        layout.setSpacing(8)
+
+        def heading(text):
+            title = QLabel(text)
+            title.setObjectName("lesson")
+            title.setWordWrap(True)
+            return title
+
+        def note(text):
+            paragraph = QLabel(text)
+            paragraph.setWordWrap(True)
+            layout.addWidget(paragraph)
+
+        layout.addWidget(heading("01    脉冲滤波  ·  10 ms 合成快照"))
+        note("点「进入工作台」查看脉冲源和 RC 滤波器。输入为 3 V，经过一个时间常数后，"
+             "理想输出约为输入的 63.2%。也可选一种配套文件导出。")
         row = QHBoxLayout()
         formats = QComboBox()
         formats.setAccessibleName("实验文件格式")
@@ -292,6 +434,7 @@ class Teaching:
         guide.setWordWrap(True)
         layout.addWidget(guide)
         status = QLabel()
+        status.setObjectName("status")
         status.setTextFormat(Qt.PlainText)
         status.setWordWrap(True)
 
@@ -321,31 +464,41 @@ class Teaching:
         formats.currentIndexChanged.connect(describe)
         describe(0)
         save_button.clicked.connect(save)
-        layout.addWidget(status)
-        layout.addWidget(QLabel("<b>同步降压实验 · 24 V 输入，20 kHz 互补门控</b>"))
-        tip = QLabel("导出后在 Recordings 依次选择 buck.vvp.json 和 buck-reference.csv，"
-                     "即可回放三个测点的合成读数，无需新建工程。"
-                     "在 Simulation 打开 buck.circuit.json 和 buck.csv，可与解析参考对照。")
-        tip.setWordWrap(True)
-        layout.addWidget(tip)
-        buck = QPushButton("导出同步降压实验…")
-        buck.setAutoDefault(False)
 
-        def save_buck():
-            parent_folder = QFileDialog.getExistingDirectory(dialog, "选择存放新 buck-lab 文件夹的位置")
+        def save_lab(folder, export, message):
+            parent_folder = QFileDialog.getExistingDirectory(dialog, f"选择存放新 {folder} 文件夹的位置")
             if not parent_folder:
                 return
             try:
-                export_buck(Path(parent_folder) / "buck-lab")
+                export(Path(parent_folder) / folder)
             except FileExistsError:
-                status.setText("buck-lab 已存在，请选择其他目录。")
+                status.setText(f"{folder} 已存在，请选择其他目录。")
             except OSError:
                 status.setText("保存实验失败，请检查目录权限。")
             else:
-                status.setText("已保存 buck-lab 中的 4 个文件。可关闭教学实验台，打开录制回放或仿真插件。")
+                status.setText(message)
 
-        buck.clicked.connect(save_buck)
-        layout.addWidget(buck)
+        def lab(title, action, detail, folder, export, message):
+            layout.addSpacing(8)
+            line = QHBoxLayout()
+            line.addWidget(heading(title), 1)
+            button = QPushButton(action)
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda: save_lab(folder, export, message))
+            line.addWidget(button)
+            layout.addLayout(line)
+            note(detail)
+
+        lab("02    同步降压  ·  固定占空比", "导出同步降压实验…",
+            "在 Recordings 依次打开 buck.vvp.json 和 buck-reference.csv，回放合成读数。"
+            "在 Simulation 打开 buck.circuit.json 和 buck.csv，对照解析参考。",
+            "buck-lab", export_buck, "已保存 buck-lab 中的 4 个文件。可关闭教学实验台，打开录制回放或仿真插件。")
+        lab("03    闭环降压  ·  PI 调节", "导出闭环降压实验…",
+            "在 Simulation 的闭环实验中打开 buck.loop.json，配合 Logic 运行。"
+            "观察目标从 8 V 升至 12 V 后占空比和输出电压的变化，用 buck-check.csv 对照合成解析参考。",
+            "buck-control", export_control, "已保存 buck-control 中的 6 个文件。请在闭环实验中打开 buck.loop.json。")
+        layout.addStretch()
+        outer.addWidget(status)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("进入工作台")
         buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
@@ -353,7 +506,7 @@ class Teaching:
         buttons.button(QDialogButtonBox.Cancel).setText("取消")
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
         try:
             return runtime if dialog.exec() else None
         finally:

@@ -56,6 +56,7 @@ def choose_action(parent):
     layout.addWidget(label("选择起点", "heading"))
     for code, title, hint in (
         (2, "绘制或编辑电路", "从空白原理图开始，或打开已有电路继续编辑。"),
+        (4, "闭环实验", "打开 .loop.json，或连接电路、Logic 控制器与设备图。"),
         (1, "打开电路模型或 RC 测量", "选择 .circuit.json 配置仿真，或选 CSV 做一阶 RC 分析。"),
         (3, "转换 VVPhmi 记录", "从本地数据记录 CSV 选择电压列，转换到新文件。"),
     ):

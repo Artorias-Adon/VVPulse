@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QTableView, QVBoxLayout, QWidget,
 )
 
-from vvpulse.diagram import Diagram, SOURCE_TAGS
+from vvpulse.diagram import Diagram, SOURCE_TAGS, reading_text
 from .recording import Cursor, Recording, Timeline
 
 
@@ -165,7 +165,7 @@ class Reading(QStyledItemDelegate):
             stamp = ("保持 " if held else "") + "+" + _stamp(elapsed)
         text(signal.name, 1, 6, width - 78, 13, "#254861", True)
         text(quality, width - 76, 6, 76, 12, ink, align=Qt.AlignRight)
-        text((value + " " + signal.unit).strip(), 1, 33, width - 120, 15, "#163951", True)
+        text(reading_text(value, signal.unit), 1, 33, width - 120, 15, "#163951", True)
         text(stamp, width - 119, 33, 119, 12, "#55738c", align=Qt.AlignRight)
         painter.setPen(QColor("#deebf2"))
         painter.drawLine(0, 72, width, 72)
@@ -199,7 +199,7 @@ class Tracks(QAbstractTableModel):
         if role in (Qt.DisplayRole, Qt.ToolTipRole):
             text = f"{signal.name} · {signal.id}\n"
             if sample:
-                text += f"{sample.value} {signal.unit}\n{sample.quality} · {sample.timestamp_ns} ns"
+                text += f"{reading_text(sample.value, signal.unit)}\n{sample.quality} · {sample.timestamp_ns} ns"
             else:
                 text += "尚无数据"
             return escape(text) if role == Qt.ToolTipRole else text

@@ -2,27 +2,88 @@
   "schema": "vvpulse.help/1",
   "id": "logic",
   "title": "Logic 逻辑计算图",
-  "summary": "用一组数值执行一次算术计算，检查变量、运算顺序与输出。更改输入后可以手动复算。",
+  "summary": "画离散控制图，逐拍查看输入、运算和延时值。可在闭环实验内编辑控制器，也可打开已有的单次算术图。",
   "topics": [
     {
       "id": "start",
-      "title": "计算压降和电流",
-      "keywords": [
-        "输入",
-        "JSON",
-        "计算并预览",
-        "教学",
-        "电流",
-        "电阻"
-      ],
+      "title": "逐拍检查降压控制器",
+      "keywords": ["Teaching", "闭环实验", "PI", "占空比", "单步", "复位", "buck.logic.json"],
       "blocks": [
         {
-          "kind": "p",
-          "text": "在 Teaching 的导出列表中分别保存计算图和计算图输入。已有自己的计算图时，可直接使用。"
+          "kind": "step",
+          "text": "在 Teaching 教学实验台点「导出闭环降压实验…」，选择父目录。打开 Logic，点「打开…」，选新建的 buck-control 文件夹中的 buck.logic.json。"
         },
         {
           "kind": "step",
-          "text": "打开 Logic，先选择 pulse.logic.json。上方编辑框会列出待填的输入项。"
+          "text": "点「导入输入…」选择同目录下的 buck-inputs.json。下一拍输入应为目标电压 target 8 V 和反馈电压 sense 0 V。"
+        },
+        {
+          "kind": "step",
+          "text": "连续点两次「单步」。保持输入不变时，输出 duty 从 0.08 变为 0.10，延时节点 state 从 0 变为 0.02。两拍相隔 50,000 ns。点「复位」后再算，第一拍仍为 0.08。"
+        },
+        {
+          "kind": "p",
+          "text": "右侧结果表先列出输出。点选任意一行可定位图中节点。实线表示同一拍的数据依赖，虚线把上一拍的值送入延时节点。滚轮缩放，拖动空白处平移。"
+        },
+        {
+          "kind": "image",
+          "text": "教学降压控制器的第二拍。目标为 8 V，反馈保持 0 V，输出 duty 为 0.10，对应 10% 占空比。",
+          "file": "overview.png"
+        },
+        {
+          "kind": "video",
+          "text": "导入首拍输入，连续单步并查看跨拍反馈。修改输入后复位，观察第一拍的变化。",
+          "file": "intro.mp4"
+        },
+        {
+          "kind": "note",
+          "text": "这里的 sense 是手动输入，以上数值用于单独核对控制图。要让电路提供反馈，请在 Simulation 的「闭环实验」打开 buck.loop.json。"
+        }
+      ]
+    },
+    {
+      "id": "author",
+      "title": "从空白创建和修改控制图",
+      "keywords": ["新建", "输入", "常量", "运算", "延时", "限幅", "输出", "撤销", "重做", "编辑控制图"],
+      "blocks": [
+        {
+          "kind": "step",
+          "text": "点「新建」，按纳秒填写正整数采样周期。点「＋ 输入」填写唯一 ID，选择 V、A 或 1。无量纲量选 1。"
+        },
+        {
+          "kind": "step",
+          "text": "点「＋ 节点」，选择常量、四则运算、延时或限幅。按运算顺序选择来源。要做反馈，可先把延时的来源暂设为已有输入，建好后续节点再双击延时节点改接。"
+        },
+        {
+          "kind": "step",
+          "text": "双击要输出的项，勾选「设为输出」并指定单位。输入直通时沿用输入单位。双击图中节点或选中后按 F2 可以修改。重命名会同步更新图内引用。"
+        },
+        {
+          "kind": "step",
+          "text": "在「下一拍输入」的数值列填写试算值，点「单步」或按 Ctrl+Enter。点「另存为…」保存新的 .logic.json 文件。需要代码时点「导出 C99…」，另选新的 .c 文件。"
+        },
+        {
+          "kind": "p",
+          "text": "在 Simulation 的「闭环实验」窗口，进入「模型设置」并点「编辑控制图…」。点「应用到实验」交回校验过的图，按窗口提示确认替换并核对周期、单位和信号映射，最后在实验窗口保存实验副本。"
+        },
+        {
+          "kind": "note",
+          "text": "修改图、周期或名称会清空试算状态。撤销与重做只恢复节点编辑和当时的输入框内容。单独修改下一拍的输入会保留上一拍结果。试算值和延时状态不会保存进控制图。"
+        }
+      ]
+    },
+    {
+      "id": "legacy",
+      "title": "用旧版算术图计算压降和电流",
+      "keywords": ["vvpulse.logic/1", "JSON", "计算并预览", "教学", "电流", "电阻"],
+      "blocks": [
+        {
+          "kind": "p",
+          "text": "在 Teaching 的导出列表中分别保存计算图和计算图输入。已有自己的单次算术图时，可直接使用。"
+        },
+        {
+          "kind": "step",
+          "text": "进入 Logic，点「打开…」选择 pulse.logic.json。算术图预览窗口的上方编辑框会列出待填的三项输入。"
         },
         {
           "kind": "step",
@@ -37,73 +98,54 @@
           "text": "点「在工作台查看」，分别选中输入量和计算结果两个节点。"
         },
         {
-          "kind": "image",
-          "text": "上方是三项输入，下方的 drop_v 表示压降，current_a 表示以安培计的电流。",
-          "file": "overview.png"
-        },
-        {
-          "kind": "video",
-          "text": "保持两端电压不变，把电阻从 1,000 Ω 改为 500 Ω，再次计算电流。",
-          "file": "intro.mp4"
-        },
-        {
           "kind": "note",
-          "text": "输入发生变化后，旧结果会自动清空。请重新点「计算并预览」。工作台时间戳 0 表示一次离线求值。"
+          "text": "在这个单次预览窗口里，输入变化会清空旧结果。请重新点「计算并预览」。工作台时间戳 0 表示一次离线求值。"
         }
       ]
     },
     {
       "id": "format",
       "title": "区分计算图和输入文件",
-      "keywords": [
-        "schema",
-        "nodes",
-        "inputs",
-        "outputs",
-        "logic.json",
-        "公式"
-      ],
+      "keywords": ["vvpulse.logic/2", "sample_ns", "单位", "delay", "clamp", "series", "多拍"],
       "blocks": [
         {
           "kind": "p",
-          "text": "计算图是 UTF-8 JSON 对象。schema 为 vvpulse.logic/1，inputs 列出输入 ID，nodes 描述运算节点，outputs 列出要显示的结果 ID。"
+          "text": "两种计算图都用 UTF-8 JSON。inputs 列出输入 ID，nodes 描述运算节点，outputs 列出要显示的结果。旧版 schema 为 vvpulse.logic/1，支持 const 常量和 add、sub、mul、div 四则运算。"
         },
         {
           "kind": "p",
-          "text": "const 节点使用数值字段 value。add、sub、mul、div 节点使用 args，按顺序填写两个操作数 ID。减法和除法要特别注意左右顺序。"
+          "text": "离散控制图的 schema 为 vvpulse.logic/2。sample_ns 是采样周期，input_units 和 output_units 须为每个端口声明单位。程序不推导所有中间量的单位，也不换算量程。"
         },
         {
           "kind": "p",
-          "text": "输入文件只包含输入名和对应数字。键必须与 inputs 完全匹配，区分大小写。单位由设计计算图的人约定，程序不会推导单位或换算量程。"
+          "text": "delay 的 initial 指定首拍输出，此后输出来源节点上一拍的值。clamp 将来源值限制在 min 和 max 之间。二者的 args 都只有一个来源 ID。"
+        },
+        {
+          "kind": "p",
+          "text": "单拍输入文件只含输入 ID 和数字，键与 inputs 完全匹配。多拍输入为单拍对象组成的数组，可在源码环境用 python -m vvpulse_logic series GRAPH.logic.json STEPS.json --json 逐拍运行。"
         }
       ]
     },
     {
       "id": "errors",
-      "title": "定位计算错误",
-      "keywords": [
-        "除零",
-        "空值",
-        "失败",
-        "循环依赖",
-        "C99"
-      ],
+      "title": "定位校验与计算错误",
+      "keywords": ["除零", "失败", "恢复", "循环依赖", "代数环", "C99"],
       "blocks": [
         {
           "kind": "p",
-          "text": "如果编辑框仍有 null、带引号的数字或布尔值，请改为数字。小数点使用英文句点，不要给数字加单位或千位分隔符。"
+          "text": "检查 ID 是否唯一、引用是否存在，以及输入有没有遗漏。数值须为有限数字，不能带引号、单位或千位分隔符。限幅下限不能大于上限。"
         },
         {
           "kind": "p",
-          "text": "检查分母是否为零、运算是否溢出。输入和节点共用一套 ID，不能重名、引用未知变量或形成循环。所有节点都会执行，即使没有出现在输出列表里。"
+          "text": "同一拍内的依赖不能成环。确实需要使用上一拍的结果时，在反馈路径中加入延时并明确初值。所有节点都会计算，包括未列为输出的节点。"
         },
         {
           "kind": "p",
-          "text": "源码安装后，可在同一 Python 环境运行 python -m vvpulse_logic validate pulse.logic.json --json 检查结构。需要导出时可用 python -m vvpulse_logic export pulse.logic.json result.c，目标须为新文件。"
+          "text": "出现除零、溢出或输入错误时，本拍不生效。修正输入后重试可接续上次成功的结果。点「复位」则从初始状态重算。"
         },
         {
           "kind": "note",
-          "text": "计算图没有时间推进和状态反馈。保留原始计算图与输入文件才能复算，导出的 C99 函数需要调用方另行编译和验证。"
+          "text": "「在工作台查看」只传递最近一次成功计算的输入和输出。复算请保留原始计算图与输入文件。导出的 C99 函数由调用方另行编译和验证。"
         }
       ]
     }

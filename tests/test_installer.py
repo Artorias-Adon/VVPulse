@@ -4,11 +4,13 @@ import os
 import runpy
 import sys
 import tempfile
+import tomllib
 import unittest
 from importlib import metadata
 from pathlib import Path
 from unittest.mock import patch
 
+from vvpulse import __version__
 from vvpulse.components import COMPONENT_IDS
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -20,6 +22,56 @@ launcher = runpy.run_path(str(WINDOWS / "launcher.py"))
 
 
 class InstallerTests(unittest.TestCase):
+    def test_release_versions_and_plugin_licenses_match(self):
+        self.assertEqual(build["VERSION"], __version__)
+        self.assertIn(f'#define PreviewVersion "{__version__}"', (WINDOWS / "VVPulse.iss").read_text("utf-8"))
+        for name in COMPONENT_IDS:
+            source = ROOT / "plugins" / name
+            project = tomllib.loads((source / "pyproject.toml").read_text("utf-8"))["project"]
+            self.assertEqual(project["version"], __version__)
+            self.assertEqual(project["dependencies"], [f"vvpulse>={__version__},<3"])
+            self.assertEqual(project["license"], "GPL-3.0-or-later")
+            self.assertEqual((source / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
+
+    def test_dev1_upgrade_only_removes_known_wheel_files_then_empty_directories(self):
+        manifest = (WINDOWS / "VVPulse.iss").read_text("utf-8")
+        section = manifest.split("[InstallDelete]")[1].split("\n[")[0]
+        self.assertIn("upgrade-components.iss", section)
+        self.assertNotIn("*", section)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build["write_removal_list"](root / "components")
+            entries = (root / "upgrade-components.iss").read_text("ascii").splitlines()
+        expected = []
+        for name in COMPONENT_IDS:
+            folder = rf"{{app}}\user-plugins\vvpulse_{name}-2.0.0.dev1.dist-info"
+            for known in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", r"licenses\LICENSE"):
+                expected.append(f'Type: files; Name: "{folder}\\{known}"')
+            expected.append(f'Type: dirifempty; Name: "{folder}\\licenses"')
+            expected.append(f'Type: dirifempty; Name: "{folder}"')
+        # No Components predicate: stale metadata must disappear whether the
+        # user keeps this plugin, removes it or adds it offline after upgrading.
+        self.assertEqual(entries, expected)
+        self.assertNotIn("upgrade-components.iss", manifest.split("[UninstallDelete]")[1])
+
+    def test_build_probe_is_opt_in_and_runs_the_integrated_lesson(self):
+        from vvpulse.sdk import discover
+
+        with patch.dict(os.environ, {"VVPULSE_BUILD_CHECK": "0"}):
+            self.assertIsNone(launcher["check_experiment"](()))
+        paths = [str(ROOT / "plugins" / name) for name in COMPONENT_IDS]
+        with patch.object(sys, "path", [*paths, *sys.path]), patch("vvpulse.sdk.entry_points", return_value=()), \
+                patch.dict(os.environ, {"VVPULSE_BUILD_CHECK": "1"}):
+            import vvpulse_designer
+            import vvpulse_logic
+            import vvpulse_simulation
+
+            providers = discover(providers=(vvpulse_logic.provider, vvpulse_designer.provider,
+                                            vvpulse_simulation.provider))
+            project = launcher["check_experiment"](providers)
+            self.assertEqual(len(project.nodes), 5)
+            self.assertEqual(len(project.signals), 6)
+
     @unittest.skipUnless(sys.platform == "win32", "Windows build environment")
     def test_offline_notices_include_open_source_licenses_and_relative_paths(self):
         try:

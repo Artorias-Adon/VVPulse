@@ -46,13 +46,16 @@ def runtime_at(trace: Trace, index: int = -1) -> Runtime:
 class Simulation:
     id = "simulation"
     title = "电路仿真与测量"
-    description = "绘制电路、设置激励，或载入电路和测量 CSV，分析 RC 波形与多元件响应。"
+    description = "绘制电路、设置激励，结合 Logic 运行闭环实验，或载入测量 CSV 分析 RC 与多元件响应。"
 
     def open(self, parent: object) -> Runtime | None:
         from PySide6.QtWidgets import QFileDialog, QMessageBox
         from .run_config import choose_action
 
         choice = choose_action(parent)
+        if choice == 4:
+            from .loop_ui import open_loop
+            return open_loop(parent)
         if choice == 2:
             from .circuit_ui import run_circuit
             from .schematic import edit_circuit

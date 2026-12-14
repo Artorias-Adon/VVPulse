@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import re
 import warnings
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import EntryPoint, entry_points
 from importlib.util import find_spec
 from pathlib import Path
+from threading import get_ident
 from typing import Protocol
 
 from . import __version__
 from .core import Runtime
-from .permissions import OFFLINE, AccessSession
+from .permissions import OFFLINE, AccessSession, CapabilitySpec
 
 GROUP = "vvpulse.providers"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -64,24 +65,44 @@ class Plugin:
         except (AttributeError, OSError, ImportError, TypeError, ValueError, RuntimeError):
             return False
 
+    def _provider(self):
+        if self._entry is not None and (
+                self._entry.name != self.id or self._entry.group != GROUP):
+            raise PluginError("插件入口身份不一致")
+        loaded = self._load()
+        provider = loaded() if isinstance(loaded, type) else loaded
+        identifier = getattr(provider, "id", None)
+        if type(identifier) is not str or identifier != self.id:
+            raise PluginError(f"插件 ID 与入口 {self.id!r} 不一致")
+        title = getattr(provider, "title", None)
+        if (
+            not isinstance(title, str)
+            or not title.strip()
+            or not isinstance(getattr(provider, "description", None), str)
+            or not callable(getattr(provider, "open", None))
+        ):
+            raise PluginError(f"插件 {self.id!r} 未实现 Provider 接口")
+        return provider
+
+    def _resolve(self, feature, version):
+        # A feature name never becomes a module or attribute lookup.
+        table = getattr(self._provider(), "capabilities", None)
+        if isinstance(table, Mapping):
+            for key, callback in table.items():
+                if (type(key) is tuple and len(key) == 2 and type(key[0]) is str
+                        and type(key[1]) is int and key == (feature, version) and callable(callback)):
+                    return callback
+        raise PluginError("未声明可调用的插件功能或版本。")
+
     def open(self, parent: object) -> Runtime | None:
         """Import and run only this provider, after explicit user selection."""
         try:
             access = getattr(parent, "access", None)
             if isinstance(access, AccessSession) and not access.audit("plugin", self):
                 raise PluginError("当前会话禁止加载此插件。")
-            loaded = self._load()
-            provider = loaded() if isinstance(loaded, type) else loaded
-            if getattr(provider, "id", None) != self.id:
-                raise PluginError(f"插件 ID 与入口 {self.id!r} 不一致")
-            title = getattr(provider, "title", None)
-            if (
-                not isinstance(title, str)
-                or not title.strip()
-                or not isinstance(getattr(provider, "description", None), str)
-                or not callable(getattr(provider, "open", None))
-            ):
-                raise PluginError(f"插件 {self.id!r} 未实现 Provider 接口")
+            provider = self._provider()
+            if isinstance(access, AccessSession) and not access.permits("plugin", self):
+                raise PluginError("当前会话禁止打开此插件。")
             result = provider.open(parent)
             if result is not None and not isinstance(result, Runtime):
                 raise PluginError(f"插件 {self.id!r} 应返回 Runtime 或 None")
@@ -90,6 +111,115 @@ class Plugin:
             raise
         except Exception as exc:
             raise PluginError(f"无法打开插件 {self.id!r}，{exc}") from exc
+
+
+class CapabilitySession:
+    """One host's discovered plugins and explicitly approved entry points.
+
+    Resolve on the owner thread. A returned compiler holds no Qt callback and
+    can run on a worker. Never hold a lock over a provider call or modal loop.
+    """
+
+    def __init__(self, access: AccessSession, providers: Iterable[Plugin]):
+        self.access = access
+        self.providers = tuple(providers)
+        self._owner = get_ident()
+        self._grants = {}
+        self._pending = set()
+        self._closed = False
+
+    def close(self):
+        self._closed = True
+        self._grants.clear()
+
+    def _deny(self, key, message):
+        self.access.capability_event(key, "拒绝")
+        raise PluginError(message)
+
+    def _check(self, key, plugin, caller):
+        if (self._closed or type(plugin) is not Plugin or type(plugin.id) is not str or plugin.id != key[0]
+                or not any(item is plugin for item in self.providers)
+                or not self.access.permits("plugin", plugin)
+                or (caller is not None and not self.access.permits("plugin", caller))):
+            self._deny(key, "该插件功能在当前会话中不可用，请核对权限与组件来源。")
+
+    def request(self, provider_id, feature, version, *, confirm, editor_context, caller=None):
+        key = (provider_id, feature, version)
+        if (type(provider_id) is not str or type(feature) is not str or type(version) is not int
+                or key not in self.access.capabilities):
+            self._deny(None, "不支持所请求的插件功能或版本。")
+        if get_ident() != self._owner:
+            self._deny(key, "请在工作台线程请求插件功能。")
+        if self._closed or self.access.mode == "view":
+            self._deny(key, "当前会话禁止使用插件。")
+        spec = self.access.capabilities[key]
+        if spec.editor and not callable(editor_context):
+            self._deny(key, "当前宿主没有提供编辑器调用环境。")
+        matches = [p for p in self.providers if type(p) is Plugin and p.id == provider_id]
+        if len(matches) != 1:
+            self._deny(key, f"未找到唯一可用的 {provider_id.title()} 插件，请检查安装和入口。")
+        plugin = matches[0]
+        self._check(key, plugin, caller)
+        grant = id(caller), key
+        if grant in self._grants:
+            granted, source, handle = self._grants[grant]
+            if granted is not plugin or source is not caller:
+                self._deny(key, "插件入口已变化，请重新启动工作台。")
+            return handle
+        if key in self._pending:
+            self._deny(key, "该插件功能正在等待确认。")
+
+        self._pending.add(key)
+        try:
+            try:
+                consent = confirm(key)
+            except Exception as exc:
+                self.access.capability_event(key, "失败")
+                raise PluginError("无法确认插件功能授权。") from exc
+            if consent is not True:
+                self.access.capability_event(key, "取消")
+                return None
+            self._check(key, plugin, caller)
+            try:
+                callback = plugin._resolve(feature, version)
+            except Exception as exc:
+                self.access.capability_event(key, "失败")
+                raise PluginError(f"{provider_id.title()} 无法提供「{spec.title}」，"
+                                  "请核对插件版本和安装。") from exc
+            self._check(key, plugin, caller)
+            handle = self._guarded(key, plugin, caller, callback, editor_context if spec.editor else None)
+            self._grants[grant] = (plugin, caller, handle)
+            self.access.capability_event(key, "授权")
+            return handle
+        finally:
+            self._pending.discard(key)
+
+    def _guarded(self, key, plugin, caller, callback, context):
+        def invoke(*args, **kwargs):
+            if context is not None and get_ident() != self._owner:
+                self._deny(key, "请在工作台线程打开编辑器。")
+            self._check(key, plugin, caller)
+            try:
+                if context is None:
+                    result = callback(*args, **kwargs)
+                else:
+                    with context(plugin):
+                        result = callback(*args, **kwargs)
+            except ValueError:
+                self.access.capability_event(key, "失败")
+                raise
+            except Exception as exc:
+                self.access.capability_event(key, "失败")
+                title = self.access.capabilities[key].title
+                raise PluginError(f"{plugin.id.title()} 的「{title}」执行失败。") from exc
+            self._check(key, plugin, caller)
+            if context is None and result is None:
+                self.access.capability_event(key, "失败")
+                raise PluginError("该插件功能未返回计算结果。")
+            self.access.capability_event(key, "取消" if result is None else "允许")
+            return result
+
+        return invoke
 
 
 def _title(identifier: str) -> str:

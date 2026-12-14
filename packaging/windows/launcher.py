@@ -82,6 +82,52 @@ def check_media(app, guides):
     return True
 
 
+def check_experiment(providers):
+    """Only the explicit build probe can exercise the bundled synthetic lesson."""
+    if os.environ.get("VVPULSE_BUILD_CHECK") != "1":
+        return None
+    from contextlib import nullcontext
+    from importlib import import_module
+    from tempfile import TemporaryDirectory
+    from vvpulse.permissions import AccessSession
+    from vvpulse.sdk import CapabilitySession
+
+    simulation, = (item for item in providers if item.id == "simulation")
+    # A fresh test-only session. No grants are shared with Studio windows.
+    session = CapabilitySession(AccessSession(), providers)
+
+    def capability(provider, feature):
+        return session.request(provider, feature, 1, caller=simulation,
+                               confirm=lambda key: True, editor_context=nullcontext)
+
+    try:
+        compiler = capability("logic", "compile_graph")
+        if not callable(capability("logic", "edit_graph")) or not callable(capability("designer", "edit_project")):
+            return None
+        with TemporaryDirectory() as root:
+            folder = Path(root) / "buck-control"
+            import_module("vvpulse_teaching").export_control(folder)
+            loop = import_module("vvpulse_simulation.loop")
+            plan = loop.compile_loop(loop.load_loop(folder / "buck.loop.json"), compiler=compiler)
+            result = loop.run_loop(plan)
+            if (result.control_times_ns != tuple(range(0, 20_000_001, 50_000))
+                    or not result.analysis.record.synthetic or result.analysis.record.origin != "synthetic_loop"
+                    or abs(result.inputs["sense"][-1] - 12.0) > 0.001
+                    or abs(result.outputs["duty"][-1] - 0.5104) > 0.0001):
+                return None
+            binding = result.workspace_binding()
+            recording = folder / "replay.csv"
+            binding.export(recording)
+            replay = import_module("vvpulse_recordings").read_recording(binding.project, recording)
+            if (len(binding.project.nodes) != 5 or len(binding.project.signals) != 6
+                    or binding.sample_count != 32_403 or replay.times != result.analysis.trace.times_ns
+                    or replay.frame(1) != binding.runtime_at(1).snapshot()):
+                return None
+            return binding.project
+    finally:
+        session.close()
+
+
 def probe(installed):
     # Only the staged build can execute this check. Hashes are generated from the
     # local wheel contents, never from the installation or working directory.
@@ -117,11 +163,14 @@ def probe(installed):
     offline = AccessSession("offline")
     if {p.id for p in window.providers if offline.permits("plugin", p)} != set(OFFLINE):
         return 6
-    editor = import_module("vvpulse_designer.preview").Editor()
+    project = check_experiment(window.providers)
+    if project is None:
+        return 8
+    editor = import_module("vvpulse_designer.preview").Editor(project=project, embedded=True)
     window.show()
     editor.show()
     app.processEvents()
-    ok = (len(window.providers) == len(COMPONENT_IDS)
+    ok = (len(window.providers) == len(COMPONENT_IDS) and editor.design.project == project
           and not editor.grab().isNull() and not window.grab().isNull())
     editor.close()
     window.close()

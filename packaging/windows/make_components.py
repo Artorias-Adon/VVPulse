@@ -15,7 +15,7 @@ STAGE = BUILD["ROOT"] / "dist" / "windows"
 VERSION = BUILD["VERSION"]
 MODULES = BUILD["MODULES"]
 HELP_FILES = set(BUILD["HELP_FILES"])
-METADATA = {"METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", "licenses/LICENSE"}
+METADATA = set(BUILD["WHEEL_INFO"])
 
 
 def _check_path(path: Path, *, directory: bool) -> None:

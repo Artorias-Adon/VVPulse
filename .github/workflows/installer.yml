@@ -39,6 +39,12 @@ jobs:
         shell: pwsh
         run: |
           $root = 'dist/windows/VVPulse'
+          foreach ($name in 'GPL-3.0.txt','LGPL-3.0-only.txt','Python.txt','PyInstaller-COPYING.txt',
+                            'VVPulse.txt','THIRD-PARTY-NOTICES.md','components.txt') {
+            if ((Get-Item -LiteralPath "$root/licenses/$name" -ErrorAction Stop).Length -eq 0) {
+              throw "Empty license or runtime notice: $name"
+            }
+          }
           $inventory = Get-Content -LiteralPath "$root/licenses/components.txt" -Raw
           if ($inventory -notmatch 'FFmpeg [0-9]' -or $inventory -notmatch 'ffmpegmediaplugin.dll') {
             throw 'Missing Qt Multimedia runtime or FFmpeg notice'
@@ -53,20 +59,21 @@ jobs:
         run: '& $env:ISCC packaging/windows/VVPulse.iss'
       - name: Create offline plugin packages and SHA-256 checksums
         run: python -B packaging/windows/make_components.py
-      - name: Check install, component changes and uninstall on this hosted runner only
+      - name: Check install, dev1 upgrade, component changes and uninstall on this hosted runner only
         shell: pwsh
         timeout-minutes: 8
         run: |
           $target = Join-Path $env:RUNNER_TEMP ("VVPulse-" + [guid]::NewGuid().ToString("N"))
           $setup = (Get-Item -Path 'dist/windows/installer/VVPulse-*-win-x64-setup.exe').FullName
           $exe = Join-Path $target 'VVPulse.exe'
+          $pluginDir = [IO.Path]::GetFullPath((Join-Path $target 'user-plugins'))
           $studioHelp = Join-Path $target '_internal/vvpulse/help/index.json'
           $uninstall = Join-Path $target 'unins000.exe'
           $components = @(Get-ChildItem -LiteralPath 'dist/windows/components' -Directory -Name)
-          function Invoke-PreviewProcess([string] $File, [string[]] $Arguments) {
+          function Invoke-PreviewProcess([string] $File, [string[]] $Arguments, [int] $Expected = 0) {
             # Inno can continue in a temporary child after the parent exits.
             $result = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden
-            if ($result.ExitCode -ne 0) { throw "$File failed with exit code $($result.ExitCode)" }
+            if ($result.ExitCode -ne $Expected) { throw "$File returned $($result.ExitCode), expected $Expected" }
           }
           $options = @('/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $target + '"'))
           if (Test-Path -LiteralPath $target) { throw 'Expected a fresh installation directory' }
@@ -75,6 +82,35 @@ jobs:
             Invoke-PreviewProcess $exe @('--check-components')
             Invoke-PreviewProcess $setup ($options + '/TYPE=custom' + ('/COMPONENTS=studio,' + ($components -join ',')))
             Invoke-PreviewProcess $exe (@('--check-components') + $components)
+            $env:VVPULSE_BUILD_CHECK = '1'
+            Invoke-PreviewProcess $exe @('--check-preview')
+            # Seed only the exact dev1 wheel metadata names. Exercise both a
+            # retained component and the ones removed by the same upgrade.
+            $oldFiles = @('METADATA','WHEEL','RECORD','top_level.txt','entry_points.txt','licenses/LICENSE')
+            foreach ($name in $components) {
+              $old = Join-Path $pluginDir "vvpulse_$name-2.0.0.dev1.dist-info"
+              [IO.Directory]::CreateDirectory((Join-Path $old 'licenses')) | Out-Null
+              foreach ($relative in $oldFiles) {
+                Set-Content -LiteralPath (Join-Path $old $relative) -Value 'dev1 fixture' -NoNewline
+              }
+            }
+            $unknown = Join-Path $pluginDir 'vvpulse_simulation-2.0.0.dev1.dist-info/licenses/keep.txt'
+            Set-Content -LiteralPath $unknown -Value 'Retain this upgrade fixture' -NoNewline
+            Invoke-PreviewProcess $setup ($options + '/TYPE=custom' + '/COMPONENTS=studio,teaching')
+            foreach ($name in $components) {
+              $old = Join-Path $pluginDir "vvpulse_$name-2.0.0.dev1.dist-info"
+              foreach ($relative in $oldFiles) {
+                if (Test-Path -LiteralPath (Join-Path $old $relative)) { throw "Stale dev1 file: $name/$relative" }
+              }
+              if ($name -ne 'simulation' -and (Test-Path -LiteralPath $old)) { throw "Stale dev1 directory: $name" }
+            }
+            if ((Get-Content -LiteralPath $unknown -Raw -ErrorAction Stop) -cne 'Retain this upgrade fixture') {
+              throw 'Upgrade removed or changed an unrelated file'
+            }
+            # Unknown metadata must keep the plugin root disabled. Back up the
+            # test note outside it, then retry to remove the now-empty folders.
+            Invoke-PreviewProcess $exe @('--check-components','teaching') 1
+            Move-Item -LiteralPath $unknown -Destination (Join-Path $target 'upgrade-fixture.txt')
             Invoke-PreviewProcess $setup ($options + '/TYPE=custom' + '/COMPONENTS=studio,teaching')
             Invoke-PreviewProcess $exe @('--check-components','teaching')
           } finally {
@@ -86,7 +122,6 @@ jobs:
           if (Test-Path -LiteralPath $studioHelp) { throw 'Uninstall left the Studio guide behind' }
           # Install the default Studio again, then exercise the plugin center's
           # verification and install API, independent of Inno's component list.
-          $pluginDir = [IO.Path]::GetFullPath((Join-Path $target 'user-plugins'))
           $noteRelative = 'vvpulse_teaching/help/local-note.txt'
           $note = Join-Path $pluginDir $noteRelative
           try {

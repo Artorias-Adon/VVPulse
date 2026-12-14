@@ -4,11 +4,13 @@
 `python -m pip install ./plugins/simulation`，重启工作台并选择 **Simulation**。
 该插件通过本地 CSV 分析测量，不访问设备。没有教学插件也可独立使用。
 
+本页介绍测量数据和 RC 辨识。要用多元件模型对照测量，请参阅[电路分析](using-circuits.md)。需要让控制器读取电路探针并更新驱动时，请另装 Logic 并使用[闭环实验](loop-studio.md)。闭环结果属于合成数据。
+
 ## 导入 VVPhmi 数据记录 CSV
 
 ### 用窗口选择列
 
-1. 在 Simulation 选择 VVPhmi 数据记录导入，点击「选择数据记录 CSV…」。窗口只预览可用电压列的原表列号和前三个数值，不显示工程名、原列标题、路径或绝对时间。
+1. 在 Simulation 选择「转换 VVPhmi 记录」，点击「选择数据记录 CSV…」。窗口只预览可用电压列的原表列号和前三个数值，不显示工程名、原列标题、路径或绝对时间。
 2. 对照原始表格，分别选择输入与实测输出。列号从 1 开始计数，包含时间列。必须选两列不同的电压。预览只供辨认，保存前会检查全部记录。
 3. 点「转换并分析…」可在保存后打开一阶 RC 分析。点「仅转换…」可保存文件供以后使用，例如在[多元件电路分析](using-circuits.md)中为驱动 `input_v` 和电压探针 `v` 提供测量记录。
 4. 选择新的 CSV 文件名并确认列号。处理期间可点「取消操作」。源文件变化后请重新选择。新文件仍含电压读数，分享前请核对内容。
@@ -124,7 +126,11 @@ RMSE 约为 **0.00706746 V**。该数值只验证算法和数据格式，不代�
 各插件可分别通过 `python -m pip uninstall vvpulse-simulation` 或
 `python -m pip uninstall vvpulse-teaching` 卸载。
 
-### 同步降压实验
+### 闭环降压实验
+
+在 Teaching 点「导出闭环降压实验…」，在 Simulation 的「闭环实验」打开 `buck-control/buck.loop.json`。此例需要 Logic，PI 控制器每 50 µs 采样一次。可修改目标阶跃，比较两次仿真响应。`buck-check.csv` 只提供控制拍时刻的合成解析参考，未包含完整门控，不能直接作为电路驱动记录。[核对方法和时序](control-lab.md)
+
+### 固定占空比同步降压实验
 
 在 Teaching 点「导出同步降压实验…」，选择存放新文件夹的位置。随后在 Simulation 打开 `buck-lab/buck.circuit.json`，选用配套的 `buck.csv`。切换探针观察开关节点电压 `sw_v`、电感电流 `i` 和输出电压 `v`。
 

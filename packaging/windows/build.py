@@ -18,16 +18,18 @@ ROOT = HERE.parents[1]
 MODULES = {
     "teaching": {"__init__"},
     "recordings": {"__init__", "recording", "preview"},
-    "logic": {"__init__", "__main__", "compiler", "preview"},
+    "logic": {"__init__", "__main__", "compiler", "preview", "editor", "diagram"},
     "simulation": {"__init__", "__main__", "model", "preview", "identification",
                    "vvphmi", "circuit", "circuit_io", "circuit_ui", "excitation",
                    "run_config", "schematic", "schematic_model", "vvphmi_ui",
-                   "waveform", "binding", "binding_ui"},
+                   "waveform", "binding", "binding_ui", "loop", "loop_io",
+                   "loop_workspace", "loop_ui", "loop_editor", "loop_view"},
     "designer": {"__init__", "model", "canvas", "preview"},
     "bridge": {"__init__", "client", "capture", "preview"},
 }
 PLUGINS = tuple(MODULES)
 HELP_FILES = ("index.json", "overview.png", "intro.mp4")
+WHEEL_INFO = ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", "licenses/LICENSE")
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"]
 
 
@@ -51,6 +53,12 @@ def stage_plugins(dest, work):
     for name in PLUGINS:
         source = ROOT / "plugins" / name
         package = f"vvpulse_{name}"
+        project = tomllib.loads((source / "pyproject.toml").read_text("utf-8"))["project"]
+        if (project["name"] != f"vvpulse-{name}" or project["version"] != VERSION
+                or project["dependencies"] != [f"vvpulse>={VERSION},<3"]
+                or project["license"] != "GPL-3.0-or-later"
+                or (source / "LICENSE").read_bytes() != (ROOT / "LICENSE").read_bytes()):
+            raise ValueError(f"Unexpected release metadata or license for {name}")
         target = work / name
         (target / package / "help").mkdir(parents=True)
         for file in [source / "pyproject.toml", source / "LICENSE",
@@ -71,16 +79,15 @@ def stage_plugins(dest, work):
         wheel, = wheels.glob(f"{package}-{VERSION}-*.whl")
         plugin = dest / name
         with ZipFile(wheel) as archive:
-            for member in archive.namelist():
-                path = Path(member)
-                code = (path.parent == Path(package) and path.suffix == ".py"
-                        and path.stem in MODULES[name])
-                guide = path.parent == Path(package) / "help" and path.name in HELP_FILES
-                info = (path.parts[0] == f"{package}-{VERSION}.dist-info"
-                        and path.name in {"METADATA", "WHEEL", "entry_points.txt",
-                                          "top_level.txt", "LICENSE", "RECORD"})
-                if not (code or info or guide) or ".." in path.parts:
-                    raise ValueError(f"Unexpected wheel member {member}")
+            info = f"{package}-{VERSION}.dist-info"
+            expected = {f"{package}/{stem}.py" for stem in MODULES[name]}
+            expected.update(f"{package}/help/{file}" for file in HELP_FILES)
+            expected.update(f"{info}/{file}" for file in WHEEL_INFO)
+            if sorted(archive.namelist()) != sorted(expected):
+                raise ValueError(f"Unexpected wheel contents for {name}")
+            if archive.read(f"{info}/licenses/LICENSE") != (ROOT / "LICENSE").read_bytes():
+                raise ValueError(f"Missing or changed license in {name}")
+            for member in sorted(expected):
                 archive.extract(member, plugin)
         distribution, = metadata.distributions(path=[str(plugin)])
         help_files(plugin / package, name)
@@ -93,9 +100,16 @@ def stage_plugins(dest, work):
 
 
 def write_removal_list(dest):
+    upgrade = []
     deselected = []
     uninstall = []
     for name in PLUGINS:
+        # Pin dev1's exact wheel paths, independent of future wheel layouts.
+        previous = rf"{{app}}\user-plugins\vvpulse_{name}-2.0.0.dev1.dist-info"
+        for file in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", r"licenses\LICENSE"):
+            upgrade.append(f'Type: files; Name: "{previous}\\{file}"')
+        upgrade.append(f'Type: dirifempty; Name: "{previous}\\licenses"')
+        upgrade.append(f'Type: dirifempty; Name: "{previous}"')
         root = dest / name
         for file in sorted(root.rglob("*"), reverse=True):
             kind = "files" if file.is_file() else "dirifempty"
@@ -105,7 +119,8 @@ def write_removal_list(dest):
             entry = f'Type: {kind}; Name: "{{app}}\\user-plugins\\{relative}"'
             deselected.append(f"{entry}; Components: not {name}")
             uninstall.append(entry)
-    for filename, rows in (("remove-components.iss", deselected),
+    for filename, rows in (("upgrade-components.iss", upgrade),
+                           ("remove-components.iss", deselected),
                            ("uninstall-components.iss", uninstall)):
         (dest.parent / filename).write_text("\n".join(rows) + "\n", "ascii")
 
@@ -140,6 +155,8 @@ def freeze(dist, work):
     # Provider code stays outside the executable. Include its shared runtime dependencies.
     for name in ("csv", "decimal", "bisect", "operator", "concurrent.futures.thread",
                  "argparse", "json", "math", "threading", "datetime", "functools",
+                 "collections.abc", "contextlib", "copy", "html", "ntpath", "types",
+                 "typing", "unicodedata", "vvpulse.routing",
                  "PySide6.QtNetwork", "PySide6.QtMultimedia", "ctypes.wintypes", "uuid",
                  "time", "stat", "fractions"):
         options += ["--hidden-import", name]

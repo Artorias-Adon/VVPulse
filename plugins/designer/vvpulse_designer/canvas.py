@@ -1,15 +1,17 @@
 """Connection editor surface. Device coordinates denote card centers."""
 
 from html import escape
-from math import hypot
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF,
+    QColor, QFont, QFontMetricsF, QPainter, QPen,
 )
 from PySide6.QtWidgets import (
     QApplication, QGraphicsItem, QGraphicsScene, QGraphicsView,
 )
+
+from vvpulse.diagram import Connector
+from vvpulse.routing import routes
 
 
 def _font(px, bold=False):
@@ -57,56 +59,27 @@ class _Device(QGraphicsItem):
                    QFontMetricsF(small).elidedText(text, Qt.ElideRight, 140))
 
 
-def _port(point, vector):
-    return point + vector / max(abs(vector.x()) / 85, abs(vector.y()) / 40, 1e-8)
-
-
-class _Wire:
-    def __init__(self, scene, index, link, start, end, lane):
-        self.start, self.end, self.lane = start, end, lane
+class _Wire(Connector):
+    def __init__(self, scene, index, link, start, end, points):
+        super().__init__(scene, link, points, index=index)
+        self.start, self.end = start, end
         start.wires.append(self)
         if end is not start:
             end.wires.append(self)
-        ink = QColor("#5b809c")
-        self.path = scene.addPath(QPainterPath(), QPen(ink, 2))
-        self.arrow = scene.addPolygon(QPolygonF(), QPen(Qt.NoPen), ink)
-        font = _font(12)
-        self.text = scene.addSimpleText(QFontMetricsF(font).elidedText(link.label, Qt.ElideRight, 128), font)
-        self.text.setBrush(QColor("#315a77"))
-        self.bg = scene.addRect(self.text.boundingRect().adjusted(-4, -1, 4, 1),
-                                QPen(Qt.NoPen), QColor("#f4f8fb"))
-        self.bg.setVisible(bool(link.label))
-        for z, item in enumerate((self.path, self.arrow, self.bg, self.text)):
-            item.setData(0, index)
-            item.setZValue(-5 + z)
-            item.setCursor(Qt.PointingHandCursor)
-            item.setToolTip(escape(link.label or "双击编辑连线"))
-        self.update()
 
     def update(self):
-        a, b = self.start.pos(), self.end.pos()
+        # During a drag, touch only incident wires. The full obstacle index
+        # is rebuilt once after release, including wires crossing the new card.
+        x, y = self.start.x(), self.start.y()
+        u, v = self.end.x(), self.end.y()
         if self.start is self.end:
-            height = -83 - self.lane * 29
-            path = QPainterPath(a + QPointF(-34, -40))
-            path.lineTo(a + QPointF(-34, height))
-            path.lineTo(a + QPointF(34, height))
-            path.lineTo(a + QPointF(34, -40))
+            self.redraw(((x-35, y-40), (x-35, y-70), (x+35, y-70), (x+35, y-40)))
+        elif abs(u-x) > abs(v-y):
+            offset = 85 if u > x else -85
+            self.redraw(((x+offset, y), ((u+x)/2, y), ((u+x)/2, v), (u-offset, v)))
         else:
-            delta = b - a
-            length = max(1, hypot(delta.x(), delta.y()))
-            shift = QPointF(-delta.y(), delta.x()) * (self.lane * 56 / length)
-            control = (a + b) / 2 + shift
-            path = QPainterPath(_port(a, control - a))
-            path.quadTo(control, _port(b, control - b))
-        tip = path.currentPosition()
-        direction = tip - path.pointAtPercent(.98)
-        back = direction * (11 / max(.0001, hypot(direction.x(), direction.y())))
-        side = QPointF(-back.y(), back.x()) * .4
-        self.path.setPath(path)
-        self.arrow.setPolygon(QPolygonF([tip, tip - back + side, tip - back - side]))
-        center = path.pointAtPercent(.5)
-        self.text.setPos(center - self.text.boundingRect().center())
-        self.bg.setPos(self.text.pos())
+            offset = 40 if v > y else -40
+            self.redraw(((x, y+offset), (x, (v+y)/2), (u, (v+y)/2), (u, v-offset)))
 
 
 class Canvas(QGraphicsView):
@@ -145,14 +118,10 @@ class Canvas(QGraphicsView):
             card = _Device(node, counts[node.id])
             self.scene().addItem(card)
             self.cards[node.id] = card
-        lanes = {}
-        for index, link in enumerate(project.links):
-            pair = tuple(sorted((link.source, link.target)))
-            lane = lanes.get(pair, 0)
-            lanes[pair] = lane + 1
-            if link.source > link.target:
-                lane *= -1
-            _Wire(self.scene(), index, link, self.cards[link.source], self.cards[link.target], lane)
+        self.wires = [
+            _Wire(self.scene(), index, link, self.cards[link.source], self.cards[link.target], points)
+            for index, (link, points) in enumerate(zip(project.links, routes(project), strict=True))
+        ]
         if not self.cards:
             tip = self.scene().addSimpleText("双击空白处添加第一台设备", _font(16, True))
             tip.setBrush(QColor("#526e86"))
@@ -160,6 +129,11 @@ class Canvas(QGraphicsView):
         self._expand_scene()
         if self.auto_fit:
             self.fit()
+
+    def reroute(self, project):
+        for wire, points in zip(self.wires, routes(project), strict=True):
+            wire.redraw(points)
+        self._expand_scene()
 
     def _expand_scene(self):
         bounds = self.scene().itemsBoundingRect()
@@ -241,7 +215,6 @@ class Canvas(QGraphicsView):
             item = self.drag
             self.drag = None
             if item.pos() != self.start_pos:
-                self._expand_scene()
                 self.moved.emit(item.node.id, item.x(), item.y())
             event.accept()
             return

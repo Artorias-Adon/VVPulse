@@ -1,16 +1,23 @@
 """Read-only connection map. Coordinates are the centers of device cards."""
 
 from html import escape
-from math import atan2, cos, sin
+from math import sin
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QApplication, QGraphicsItem, QGraphicsScene, QGraphicsView, QWidget,
 )
 
+from .routing import label_position, routes
+
 CARD = QRectF(-85, -40, 170, 80)
 SOURCE_TAGS = {"simulation_synthetic": "合成", "simulation": "仿真"}
+
+
+def reading_text(value, unit):
+    """Keep '1' in the project but omit a confusing extra digit on a reading."""
+    return str(value) if not unit or unit == "1" else f"{value} {unit}"
 
 
 def _draw_dots(p, rect):
@@ -116,9 +123,9 @@ class _Card(QGraphicsItem):
                 value = "未采样"
             else:
                 value = str(sample.value) if isinstance(sample.value, bool) else f"{sample.value:.5g}"
-            reading = (value + " " + signal.unit).rstrip()
+            reading = reading_text(value, signal.unit)
             detail += f"\n{signal.name} · {signal.id}\n"
-            detail += f"{sample.value} {signal.unit} · {sample.quality}" if sample else reading
+            detail += f"{reading_text(sample.value, signal.unit)} · {sample.quality}" if sample else reading
         if (reading, warning, tag) != (self.reading, self.warning, self.tag):
             self.reading, self.warning, self.tag = reading, warning, tag
             self.update()
@@ -188,40 +195,54 @@ class _Card(QGraphicsItem):
         p.drawText(QRectF(-69, 3, 140, 25), Qt.AlignVCenter, self.reading)
 
 
-def _port(a, b):
-    dx, dy = b.x() - a.x(), b.y() - a.y()
-    return a + (b - a) / max(abs(dx) / 85, abs(dy) / 40, 1e-9)
+class Connector:
+    """Shared wire geometry for Studio, replay and the editable Designer canvas."""
 
+    def __init__(self, scene, link, points, *, index=None):
+        ink = QColor("#5b809c")
+        self.path = scene.addPath(QPainterPath(), QPen(ink, 2))
+        self.arrow = scene.addPolygon(QPolygonF(), QPen(Qt.NoPen), ink)
+        self.label = link.label
+        items = [self.path, self.arrow]
+        if self.label:
+            self.text = scene.addSimpleText("", _font(12))
+            self.text.setBrush(QColor("#315a77"))
+            self.bg = scene.addRect(QRectF(), QPen(Qt.NoPen), QColor("#f5f8fb"))
+            items.extend((self.bg, self.text))
+        for z, item in enumerate(items):
+            item.setZValue(-5 + z)
+            if index is not None:
+                item.setData(0, index)
+                item.setCursor(Qt.PointingHandCursor)
+            if self.label or index is not None:
+                item.setToolTip(escape(self.label or "双击编辑连线"))
+        self.redraw(points)
 
-def _connect(scene, source, target, label):
-    a, b = source.pos(), target.pos()
-    start, stop = _port(a, b), _port(b, a)
-    ink = QColor("#6287a4")
-    if source is target:
-        points = [a + QPointF(x, y) for x, y in
-                  [(32, -40), (32, -77), (-32, -77), (-32, -40)]]
-        mid = a + QPointF(0, -77)
-    else:
-        points = [start, stop]
-        mid = (start + stop) / 2
-    for start, stop in zip(points, points[1:]):
-        edge = scene.addLine(start.x(), start.y(), stop.x(), stop.y(), QPen(ink, 2))
-        edge.setZValue(-3)
-    angle = atan2(stop.y() - start.y(), stop.x() - start.x())
-    arrow = scene.addPolygon(QPolygonF([
-        stop, *(stop - QPointF(cos(angle + d), sin(angle + d)) * 11 for d in (-.4, .4))
-    ]), QPen(Qt.NoPen), ink)
-    arrow.setZValue(-2)
-    if label:
-        font = _font(12)
-        text = scene.addSimpleText(QFontMetricsF(font).elidedText(label, Qt.ElideRight, 124), font)
-        text.setBrush(QColor("#395974"))
-        text.setPos(mid - text.boundingRect().center())
-        text.setToolTip(escape(label))
-        text.setZValue(-.5)
-        bg = scene.addRect(text.sceneBoundingRect().adjusted(-4, -1, 4, 1),
-                           QPen(Qt.NoPen), QColor("#f5f8fb"))
-        bg.setZValue(-1)
+    def redraw(self, points):
+        vertices = [QPointF(*p) for p in points]
+        path = QPainterPath(vertices[0])
+        for a, mid, b in zip(vertices, vertices[1:], vertices[2:]):
+            before, after = a - mid, b - mid
+            u, v = before.manhattanLength(), after.manhattanLength()
+            radius = min(8, u/2, v/2)
+            if radius > 0:
+                path.lineTo(mid + before * (radius/u))
+                path.quadTo(mid, mid + after * (radius/v))
+        tip = vertices[-1]
+        path.lineTo(tip)
+        direction = tip - vertices[-2]
+        back = direction * (11 / max(.0001, direction.manhattanLength()))
+        side = QPointF(-back.y(), back.x()) * .4
+        self.path.setPath(path)
+        self.arrow.setPolygon(QPolygonF([tip, tip-back+side, tip-back-side]))
+        if self.label:
+            center, width = label_position(points)
+            title = QFontMetricsF(self.text.font()).elidedText(self.label, Qt.ElideRight, width)
+            self.text.setText(title)
+            self.text.setPos(QPointF(*center) - self.text.boundingRect().center())
+            self.bg.setVisible(bool(title))
+            self.bg.setRect(self.text.boundingRect().adjusted(-4, -1, 4, 1))
+            self.bg.setPos(self.text.pos())
 
 
 class Diagram(QGraphicsView):
@@ -250,8 +271,8 @@ class Diagram(QGraphicsView):
             if group:
                 self.primary_cards[group[0].id] = card
             self.scene().addItem(card)
-        for link in runtime.project.links:
-            _connect(self.scene(), self.cards[link.source], self.cards[link.target], link.label)
+        for link, points in zip(runtime.project.links, routes(runtime.project), strict=True):
+            Connector(self.scene(), link, points)
         self.bounds = self.scene().itemsBoundingRect().adjusted(-28, -28, 28, 28)
         self.setSceneRect(self.bounds.adjusted(-4000, -4000, 4000, 4000))
 

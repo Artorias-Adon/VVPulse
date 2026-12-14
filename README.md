@@ -1,82 +1,76 @@
 # VVPulse
 
-**画设备连接图，在每台设备上看关键读数，再用电路仿真对照实测波形。** 在 Designer 里组态，在 Simulation 里画电路、接探针、运行模型。把探针对应到设备信号后，同一张设备图既能查看选中帧，也能回放导出的仿真记录。
+**在同一个离线实验里画电路、编辑控制器、看设备读数。** 修改目标电压或控制参数，复算后可直接比较两次响应。选中一个时刻，波形、探针和设备图会一起更新。
 
-**2.0.0.dev1 开发预览** · [安装和启动](#安装和启动) · [设备组态](docs/designer.md) · [原理图与降压波形](docs/schematic.md) · [实测对照](docs/using-circuits.md)
+[下载 Windows x64 开发预览版](https://github.com/Artorias-Adon/VVPulse/releases/tag/v2.0.0.dev2) · [发行说明](docs/releases/2.0.0.dev2.md) · [安装指南](docs/installation.md) · [闭环实验](docs/loop-studio.md)
 
-![Studio 中五台设备的主读数，选中 RC 滤波器后右侧显示滤波输出和时间常数](docs/assets/studio-teaching.png)
+![同步降压闭环实验。目标电压在 10 ms 时从 8 V 变为 12 V，绿色曲线显示输出响应](docs/assets/closed-loop.png)
 
-上图来自选装的教学插件。合成脉冲输入为 3 V，10 ms 时滤波输出约为 1.89 V。卡片显示设备的第一个信号，点选设备可查看全部信号、质量和采样时间。
+上图来自 Teaching 的合成实验。10.75 ms 时输出约为 9.97 V，控制器给出的占空比约为 48.52%。你可以沿着反馈线看出控制器读取了哪个探针。
 
-VVPulse 是 [VVPhmi](https://github.com/Artorias-Adon/VVVPrefect-elec-Tools) 的后继项目。Studio 本体从空白工作台启动，负责打开本地工程、显示连接图和读数。已有 VVPhmi 工程、设备通信和现场监视请继续使用 [VVPhmi 稳定版](https://github.com/Artorias-Adon/VVVPrefect-elec-Tools/releases)。两者工程格式不同。
+## 安装与启动
 
-## 安装和启动
+**Windows x64 · 2.0.0.dev2**　从[发布页](https://github.com/Artorias-Adon/VVPulse/releases/tag/v2.0.0.dev2)下载 `VVPulse-2.0.0.dev2-win-x64-setup.exe`。这是未签名的开发预览版，运行前请核对来源和 `SHA256SUMS.txt`。安装程序包含工作台与六个可选插件，无需另装 Python。
 
-**Windows x64** 登录 GitHub 后进入 [Windows preview installer](https://github.com/Artorias-Adon/VVPulse/actions/workflows/installer.yml)，选择带绿色对勾的成功运行，展开 **Artifacts** 下载并解压预览包。产物保留 7 天，安装包未签名。只有具备仓库写入权限的成员可手动触发构建，下载已有产物无需触发。
+- 默认只安装 **Studio**。可以打开本地 `.vvp.json`，在连接图查看设备、信号定义和采样状态。单独打开工程时，读数显示「未采样」。
+- 初次体验建议自定义安装 **Teaching、Simulation 和 Logic**。如需编辑设备图或回放记录，再选 Designer 和 Recordings。
+- 后续添加插件可下载 `VVPulse-2.0.0.dev2-offline-plugins.zip`，解压后在「插件中心」选择同次构建的 `.vvpplugin` 文件，确认后重启。下载完成后，安装、计算和帮助均可离线使用。
 
-默认「仅安装工作台」，初次体验可通过「自定义安装」选装 Teaching、Designer、Simulation 和 Recordings。安装后可在工程模式的「插件中心」添加同次构建的 `*.vvpplugin` 离线组件，重启生效。移除组件请按[安装说明](docs/installation.md)重新运行安装程序。
+## 跑一次降压实验
 
-**Python 3.11+** 建议使用独立虚拟环境。在源码根目录执行以下命令。第二条安装四个可选插件，只看已有工程时可跳过。
+1. 打开 **Teaching**，点「导出闭环降压实验…」，选一个父目录。关闭教学实验台，进入 **Simulation → 闭环实验**，点「打开…」，选择 `buck-control/buck.loop.json`。
+2. 确认信任 **Logic** 的编译功能。点「校验」和「运行」，在「波形对照」选探针 `v` 和输入 `target`，查看 10 ms 前后的变化。左、右键放置两个游标，滚轮缩放。
+3. 在「信号映射」点 `target`，把终值从 12 V 改为 13 V。点「复算」，选择「上次运行 · 同信号」比较两条曲线。切到「设备图」拖动滑块，查看目标、占空比、电感电流和输出电压。
 
-```sh
-python -m pip install .
-python -m pip install ./plugins/teaching ./plugins/designer ./plugins/simulation ./plugins/recordings
-python -m vvpulse
-```
+![把终值改为 13 V 后的设备图。20 ms 时输出约为 13 V，PI 控制器的占空比约为 0.553](docs/assets/loop-workspace.png)
 
-打开已有工程可用 `python -m vvpulse "path/to/project.vvp.json"`。工程文件只保存结构，单独打开时信号显示「未采样」。拖动空白处平移，滚轮缩放，点「适应画面」查看全图。
+4. 要改设备布局，进入「设备图 → 配置映射…」，在工程模式下点「绘制设备图…」调用 **Designer**。核对各信号的单位和方向，点「将设备图加入实验」，再另存整份 `.loop.json`。
+5. 要把当前结果带回 Studio，点「打开设备帧」。需要整段回放时，先在「设备图」中点「另存工程…」和「导出回放…」，再用 **Recordings** 依次选择导出的工程和 CSV。
 
-## 随时查看离线帮助
+[完整操作指南](docs/loop-studio.md) · [核对解析参考](docs/control-lab.md) · [从自己的原理图开始](docs/schematic.md) · [文件格式与计算顺序](docs/closed-loop.md)
 
-点击工作台右上角「帮助」或按 **F1**。左侧按工作台和已安装插件列出当前会话可用的主题。按 **Ctrl+F** 搜索标题、正文或关键词。点图片可放大，点「查看演示」播放本地视频。
+## 单独检查控制器
 
-在插件中心选择一项，点「插件帮助」即可先看用法，无需启动插件。在插件操作窗口里也可按 **F1** 查看对应说明。内置演示配有画面字幕，点「放大观看」可查看细节，按 **Esc** 回到原文。播放组件不可用时仍可阅读图文。[帮助使用与故障排查](docs/installation.md#离线帮助)
+在 Logic 中打开 `buck-control/buck.logic.json`，点「导入输入…」选择 `buck-inputs.json`。连续点两次「单步」，保持目标为 8 V、反馈为 0 V，可看到 `duty` 从 0.08 增至 0.10。虚线表示一拍延时。双击节点修改运算，复位后可从同一初值重算。
 
-## 从设备组态到电路仿真
+![Logic 显示离散 PI 图第二拍的节点值。积分状态为 0.02，占空比为 0.1](docs/assets/logic-editor.png)
 
-**[先看动态设备图](docs/bindings.md)** 只需 Teaching 和 Recordings。打开 Teaching，点「导出同步降压实验…」，选一个父目录。打开 Recordings，依次选新建的 `buck-lab/buck.vvp.json` 和 `buck-lab/buck-reference.csv`，点「播放」查看开关节点电压、电感电流和输出电压。数据来自合成解析参考，无需先建工程。早期预览版的 `buck-lab` 若只有两个文件，请用新版 Teaching 换一个父目录重新导出。
-
-1. **创建连接图。** 在空白工作台点「新建工程」。添加设备并拖动排布，选起点后点「连线」。给设备添加单位为 `V` 或 `A` 的信号，选中一项点「设为主读数」。点「另存为…」保存工程，再点「在工作台打开」。
-2. **画电路或导入教学实验。** 按上方步骤导出实验，已有 `buck-lab` 可直接使用。打开 Simulation，选「绘制或编辑电路」，打开 `buck-lab/buck.circuit.json`。也可[从空白放置元件、接线和添加探针](docs/schematic.md)。设备连线不定义电气连接。
-3. **核对波形。** 点「运行仿真」，在「载入测量 CSV」页选择 `buck-lab/buck.csv`，将积分子步设为 2 后运行。选探针 `v` 比较模型和合成参考。关闭预览可返回原图修改和复算。使用实测记录时，按[数据要求](docs/using-circuits.md)核对时间、单位与方向。
-4. **回到设备图。** 在波形上选时刻，点「映射到工程…」，逐个选择单位相同的目标信号。可用自己的工程，也可将 `sw_v`、`i`、`v` 手动映射到 `buck.vvp.json` 的同名信号。点「映射选中帧并打开」查看当前模型值。
-5. **回放整段记录。** 需要整段模型值时，先在[映射窗口](docs/bindings.md)点「导出整段记录…」保存 CSV。在 [Recordings](plugins/recordings/README.md) 中先选目标工程，再选该 CSV。点「播放」观察读数变化，也可切到数据表逐帧核对。
+单独试算使用手动输入。需要观察电路反馈时，在闭环实验的「模型设置」点「编辑控制图…」，修改后点「应用到实验」，再核对映射并复算。Logic 也可将计算图导出为 [C99 函数](docs/logic.md)。
 
 ## 六个可选插件
 
-源码安装时，在同一 Python 环境中执行对应命令，重启 Studio。打开「插件中心」，核对插件来源后点「信任并打开」。
+| 插件 | 适合的任务 |
+| --- | --- |
+| [Teaching](plugins/teaching/README.md) | 导出 RC、固定占空比降压和闭环降压实验，提供合成数据与参考值 |
+| [Simulation](docs/using-circuits.md) | 绘制和求解电路，对照实测波形，辨识一阶 RC 参数。运行闭环实验时需要 Logic |
+| [Logic](docs/logic.md) | 编辑离散控制图、逐拍查看节点值、导出 C99，保留单次算术图预览 |
+| [Designer](docs/designer.md) | 设计设备连接图，编辑设备、信号、布局与主读数 |
+| [Recordings](plugins/recordings/README.md) | 让设备图和数据表同步回放，核对各路信号原始采样时刻 |
+| [Bridge](docs/bridge.md) | 经许可读取同一账户下本机 VVPhmi 的只读缓存，生成离线快照 |
 
-| 插件 | 用途 | 安装命令 |
-| --- | --- | --- |
-| Teaching | 教学实验台、合成数据与电路模型 | `python -m pip install ./plugins/teaching` |
-| [Designer](docs/designer.md) | 设备连接、布局、信号和主读数 | `python -m pip install ./plugins/designer` |
-| [Simulation](docs/using-circuits.md) | 绘制电路、仿真、实测对照和 RC 参数辨识 | `python -m pip install ./plugins/simulation` |
-| [Recordings](plugins/recordings/README.md) | 在连接图和数据表中变速回放多信号记录 | `python -m pip install ./plugins/recordings` |
-| [Logic](docs/logic.md) | 计算算术图，导出 C99 计算函数 | `python -m pip install ./plugins/logic` |
-| [Bridge](docs/bridge.md) | 手动读取同一账户下本机 VVPhmi 的只读缓存快照 | `python -m pip install ./plugins/bridge` |
+**实测数据**可以用 [Simulation 导入本地 CSV](docs/simulation.md)，对照多元件模型或估计一阶 RC 时间常数。教学波形和闭环结果都是合成数据，不能代替实测验证。VVPulse 不直接打开原有现场工程，不提供现场驱动、设备写入或硬实时控制。[数据迁移与使用范围](docs/migration.md)
 
-想复现首图，在 Teaching 点「进入工作台」，再选「RC 滤波器」。还可以在 Teaching 下拉列表逐项选择格式，点「保存到新文件…」，按下表依次打开配对文件。
+**帮助与权限**　按 **F1** 查看当前窗口的离线图文和视频，按 **Ctrl+F** 搜索。插件以当前系统账户的权限运行。首次跨插件调用会说明用途，核对来源后再授权。可在「权限」中收紧为离线分析或只看工程。[会话权限](docs/permissions.md)
 
-| 插件 | 第一个文件 | 第二个文件 |
-| --- | --- | --- |
-| Simulation | `pulse.circuit.json` | `synthetic-pulse.csv` |
-| Recordings | `pulse.vvp.json` | `synthetic-recording.csv` |
-| Logic | `pulse.logic.json` | `pulse-inputs.json` |
+## 源码安装与命令行
 
-## 会话与数据
-
-- 「权限」可将工程模式收紧为离线分析或只看工程，也可执行 `python -m vvpulse --access offline` 或 `python -m vvpulse --access view`。放宽需重启。[会话权限](docs/permissions.md)限制工作台入口，插件仍以当前用户权限运行。请只加载可信代码。
-- 读取本机快照前，先在 VVPhmi 的「设置 → AI Agent」选择「只读」。Bridge 需要本次许可，不启停采集，不写设备。导出的测量值仍可能敏感，请查看[限制与隐私说明](docs/bridge.md)。
-- 导入 VVPhmi「数据记录」可在 Simulation 选「转换 VVPhmi 记录」。[一阶 RC 辨识](docs/simulation.md)按时间顺序用约 70% 采样点估计时间常数，余下部分验证。
-
-## 终端与开发资料
-
-以下命令分别校验工程、输出完整结构、转换波形。最后一条需安装 Simulation，假设第 1 列为时间、第 2 和 3 列为以全角 `（V）` 结尾的输入和实测输出。请按实际列号调整。
+在 Python 3.11 或更高版本的独立环境中，从仓库根目录运行。第二条安装上面示例用到的五个插件，可按需删减。
 
 ```sh
-python -m vvpulse validate "path/to/project.vvp.json" --json
-python -m vvpulse inspect "path/to/project.vvp.json" --json
-python -m vvpulse_simulation import-vvphmi SOURCE.csv DEST.csv --input-column 2 --measured-column 3 --json
+python -m pip install .
+python -m pip install ./plugins/teaching ./plugins/simulation ./plugins/logic ./plugins/designer ./plugins/recordings
+python -m vvpulse
 ```
 
-[架构与插件接口](docs/architecture.md) · [编写插件帮助](docs/help-authoring.md) · [电路求解方法](docs/circuit.md) · [路线图](docs/roadmap.md) · [贡献与测试](CONTRIBUTING.md) · [GPL-3.0-or-later](LICENSE)
+只校验设备工程需要主包。下列其余命令需要相应插件，路径以教学实验导出的父目录为基准。命令行不会弹出 Studio 的授权窗口，请自行核对所安装的插件。
+
+```sh
+python -m vvpulse validate buck-control/buck.vvp.json --json
+python -m vvpulse_logic run buck-control/buck.logic.json buck-control/buck-inputs.json --json
+python -m vvpulse_simulation validate-loop buck-control/buck.loop.json --json
+python -m vvpulse_simulation loop buck-control/buck.loop.json --recording replay.csv --json
+```
+
+最后一条命令将设备回放长表写入新的 `replay.csv`。用 Recordings 先选 `buck-control/buck.vvp.json`，再选该 CSV。另有[电路轨迹和控制拍导出](docs/closed-loop.md#命令行)。
+
+[架构与插件接口](docs/architecture.md) · [帮助编写](docs/help-authoring.md) · [电路求解方法](docs/circuit.md) · [路线图](docs/roadmap.md) · [贡献与测试](CONTRIBUTING.md) · [GPL-3.0-or-later](LICENSE)

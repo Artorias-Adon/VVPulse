@@ -37,6 +37,7 @@ QPushButton#dark:hover {background: #315677;}
 QPushButton#action {background: #007f76; color: white; border-color: #007f76;}
 QPushButton#action:hover {background: #006c62;}
 QPushButton#delete:enabled {color: #a54835;}
+QWidget#drawingTools QPushButton { padding: 5px 6px; }
 QPushButton:disabled {color: #91a6b6; background: #eff4f7; border-color: #e6edf3;}
 QComboBox, QLineEdit, QListWidget {
     font-size: 14px; background: white; color: #183650; border: 1px solid #ccd9e4;
@@ -173,8 +174,10 @@ class _Form(QDialog):
 
 
 class Editor(QDialog):
-    def __init__(self, parent=None, project=None):
+    def __init__(self, parent=None, project=None, *, embedded=False):
         super().__init__(parent)
+        self.embedded = embedded
+        self.applied = False
         self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
         self.setObjectName("editor")
         self.setWindowTitle("VVPulse · 工程设计器")
@@ -185,7 +188,8 @@ class Editor(QDialog):
         self.current_copy = project
         self.key = None
         self.design = Design(project)
-        self.origin = "工作台副本" if project else "空白工程"
+        self.copy_title = "实验副本" if embedded else "工作台副本"
+        self.origin = self.copy_title if project else "空白工程"
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -203,6 +207,8 @@ class Editor(QDialog):
         left.addWidget(self._tools())
         left.addWidget(self.canvas, 1)
         hint = _text("拖动设备调整位置   ·   双击空白处添加设备   ·   双击设备或连线编辑", "status")
+        hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        hint.setToolTip(hint.text())
         hint.setContentsMargins(13, 9, 5, 9)
         left.addWidget(hint)
         body.addLayout(left, 1)
@@ -224,16 +230,21 @@ class Editor(QDialog):
         row.addWidget(_button("新建", self.new, "dark", QKeySequence.New))
         row.addWidget(_button("打开副本", self.load, "dark", QKeySequence.Open))
         if self.current_copy:
-            row.addWidget(_button("工作台副本", self.from_current, "dark"))
+            row.addWidget(_button(self.copy_title, self.from_current, "dark"))
         return frame
 
     def _tools(self):
         tools = QWidget()
+        tools.setObjectName("drawingTools")
         tools.setFixedHeight(53)
-        row = _row(tools, 12)
+        row = _row(tools, 8)
+        row.setSpacing(5)
         row.addWidget(_button("＋ 设备", self.add_node, "action", "Ctrl+E"))
         self.connect_button = _button("连线", self.edit_link, key="Ctrl+L")
         row.addWidget(self.connect_button)
+        self.layout_button = _button("自动布局", self.arrange)
+        self.layout_button.setToolTip("按连接方向重新排列设备。可用撤销还原所有位置。")
+        row.addWidget(self.layout_button)
         row.addStretch()
         self.undo_button = _button("撤销", self.undo, key=QKeySequence.Undo)
         self.redo_button = _button("重做", self.redo, key=QKeySequence.Redo)
@@ -313,7 +324,9 @@ class Editor(QDialog):
         row.addWidget(self.status, 1)
         row.addWidget(_button("取消", self.reject))
         row.addWidget(_button("另存为…", self.save_as, key=QKeySequence.Save))
-        row.addWidget(_button("在工作台打开", self.accept, "action", "Ctrl+Return"))
+        self.apply_button = _button("应用到实验" if self.embedded else "在工作台打开",
+                                    self.accept, "action", "Ctrl+Return")
+        row.addWidget(self.apply_button)
         return footer
 
     def _state(self):
@@ -327,6 +340,7 @@ class Editor(QDialog):
         )
         self.undo_button.setEnabled(bool(self.design.undo_stack))
         self.redo_button.setEnabled(bool(self.design.redo_stack))
+        self.layout_button.setEnabled(bool(project.nodes))
 
     def refresh(self, key=None, *, fit=False):
         project = self.design.project
@@ -394,7 +408,12 @@ class Editor(QDialog):
 
     def _move(self, key, x, y):
         self.design.move(key, x, y)
+        self.canvas.reroute(self.design.project)
         self._state()
+
+    def arrange(self):
+        self.design.arrange()
+        self.refresh(fit=True)
 
     def undo(self):
         self.design.undo()
@@ -574,7 +593,7 @@ class Editor(QDialog):
         self._replace(None, "空白工程")
 
     def from_current(self):
-        self._replace(self.current_copy, "工作台副本")
+        self._replace(self.current_copy, self.copy_title)
 
     def load(self):
         path, _ = QFileDialog.getOpenFileName(self, "打开工程副本", "", "VVPulse 工程 (*.vvp.json *.json)")
@@ -592,5 +611,8 @@ class Editor(QDialog):
             super().reject()
 
     def accept(self):
-        if self._continue(opening=True):
+        if self.embedded:
+            self.applied = True
+            super().accept()
+        elif self._continue(opening=True):
             super().accept()

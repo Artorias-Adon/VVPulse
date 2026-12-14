@@ -30,6 +30,29 @@ def visible_indices(times, values, pixels: int):
     return result
 
 
+def _clip(times, values, start, stop, held):
+    """Clip a series to the display, without extrapolating beyond its domain."""
+    if not len(times) or start > times[-1] or stop < times[0]:
+        return (), ()
+    if start <= times[0] and stop >= times[-1]:
+        return times, values
+    start, stop = max(start, times[0]), min(stop, times[-1])
+    first, last = bisect_right(times, start), bisect_left(times, stop)
+
+    def edge(left, t):
+        # Compare integer timestamps before computing a fractional weight.
+        # The last nanosecond before a widely spaced PWM edge can round up.
+        if times[left] == t or held:
+            return values[left]
+        weight = (t - times[left]) / (times[left + 1] - times[left])
+        return (1 - weight) * values[left] + weight * values[left + 1]
+
+    if start == stop:
+        return (start,), (edge(first - 1, start),)
+    end_value = values[last] if times[last] == stop else edge(last - 1, stop)
+    return ((start, *times[first:last], stop), (edge(first - 1, start), *values[first:last], end_value))
+
+
 class Plot(QWidget):
     picked = Signal(int)
     help = "左键选 A，右键选 B，滚轮缩放，拖动平移，双击复位。"
@@ -46,7 +69,14 @@ class Plot(QWidget):
         self.second = None
         self.drag = None
 
-    def bind(self, key, times, series, unit, *, held=None, reset=False):
+    def bind(self, key, times, series, unit, *, held=None, reset=False, secondary_times=None):
+        # The reference may have its own event grid. Picking stays on the
+        # primary grid. Each key identifies a particular pair of data columns.
+        if secondary_times is not None and (
+            len(series) < 2 or len(secondary_times) != len(series[1][1])
+        ):
+            raise ValueError("对照曲线的时标与数据长度不一致")
+        self.secondary_times = secondary_times
         # A probe change keeps the record, both cursors and the visible time span.
         if reset or times is not self.times:
             self.cache.clear()
@@ -126,41 +156,32 @@ class Plot(QWidget):
             self.update()
 
     def curves(self, width):
-        key = self.key, width, self.time_window
+        held = self.held if isinstance(self.held, tuple) else (self.held,)
+        key = self.key, width, self.time_window, id(self.secondary_times), held
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
         start, stop = self.time_window
-        # Interpolate only the two clipped boundaries for display, never the readings.
-        first, last = bisect_right(self.times, start), bisect_left(self.times, stop)
-        times = (start, *self.times[first:last], stop)
-
-        def edge(values, left, t, held):
-            delta = self.times[left + 1] - self.times[left]
-            weight = (t - self.times[left]) / delta
-            if held and weight != 1:
-                return values[left]
-            return (1 - weight) * values[left] + weight * values[left + 1]
-
         columns = []
         for i, (_, values) in enumerate(self.series):
-            held = i == self.held
-            columns.append((edge(values, first - 1, start, held), *values[first:last],
-                            edge(values, last - 1, stop, held)))
-        lo = min(map(min, columns))
-        hi = max(map(max, columns))
+            grid = self.secondary_times if i == 1 and self.secondary_times is not None else self.times
+            columns.append(_clip(grid, values, start, stop, i in held))
+        lo = min(min(v) for _, v in columns if len(v))
+        hi = max(max(v) for _, v in columns if len(v))
         scale = max(abs(lo), abs(hi)) or 1.0
         span = hi / scale - lo / scale
         paths = []
-        for i, values in enumerate(columns):
+        for i, (times, values) in enumerate(columns):
             path = QPainterPath()
             for index in visible_indices(times, values, width):
                 x = (times[index] - start) / (stop - start)
                 y = (hi / scale - values[index] / scale) / span if span else 0.5
                 if index == 0:
                     path.moveTo(x, y)
+                    if len(times) == 1:
+                        path.lineTo(x + 0.5 / width, y)
                 else:
-                    if i == self.held:
+                    if i in held:
                         path.lineTo(x, path.currentPosition().y())
                     path.lineTo(x, y)
             paths.append(path)
@@ -209,7 +230,7 @@ class Plot(QWidget):
                     p.drawText(QRectF(x - 42, area.bottom() + 6, 84, 22), Qt.AlignCenter,
                                f"{fraction * duration / 1e9:.5g}")
             p.drawText(QPointF(5, area.bottom() + 22), "相对时间 / s")
-            p.drawText(QPointF(14, 21), self.unit)
+            p.drawText(QPointF(14, 21), self.unit or "无量纲")
             transform = QTransform.fromTranslate(area.left(), area.top())
             transform.scale(area.width(), area.height())
             for i, path in enumerate(paths):

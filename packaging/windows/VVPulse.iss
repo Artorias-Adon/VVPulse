@@ -1,5 +1,5 @@
 ﻿#define Stage "..\..\dist\windows"
-#define PreviewVersion "2.0.0.dev1"
+#define PreviewVersion "2.0.0.dev2"
 
 [Setup]
 AppId=VVPulse.Studio.Preview
@@ -66,13 +66,15 @@ Name: "custom"; Description: "自定义安装"; Flags: iscustom
 [Components]
 Name: "studio"; Description: "VVPulse 工作台（必选）"; Types: studio full custom; Flags: fixed
 Name: "teaching"; Description: "教学实验台与合成数据（Teaching）"; Types: full
-Name: "simulation"; Description: "电路绘制、仿真与实测对照（Simulation）"; Types: full
+Name: "simulation"; Description: "电路绘制、闭环仿真与实测对照（Simulation）"; Types: full
 Name: "designer"; Description: "可视化工程组态（Designer）"; Types: full
 Name: "bridge"; Description: "只读获取本机 VVPhmi 快照（Bridge）"; Types: full
 Name: "recordings"; Description: "离线录制数据回放（Recordings）"; Types: full
-Name: "logic"; Description: "数据流逻辑计算（Logic）"; Types: full
+Name: "logic"; Description: "逻辑编程与离散控制图（Logic）"; Types: full
 
 [InstallDelete]
+; Previous wheel metadata must go even when a component remains selected.
+#include "..\..\dist\windows\upgrade-components.iss"
 ; Remove only files listed in this installer when a component is deselected.
 #include "..\..\dist\windows\remove-components.iss"
 

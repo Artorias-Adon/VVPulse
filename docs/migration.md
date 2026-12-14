@@ -1,10 +1,10 @@
 # 从 VVPhmi 到 VVPulse 2.0
 
-已有现场工程请继续用 [VVPhmi v1.30.0](https://github.com/Artorias-Adon/VVVPrefect-elec-Tools/releases/tag/v1.30.0) 运行。VVPulse 开发预览可单独试用设备组态、记录回放与电路计算。原有 `.iprj`、`project.json` 和协议驱动不能直接装入新工作台。
+已有现场工程请继续用原有软件运行。VVPulse 的 [2.0.0.dev2 开发预览](releases/2.0.0.dev2.md) 适合在本机做设备组态、记录回放、实测对照与离散闭环实验。原有 `.iprj`、`project.json` 和协议驱动不能直接装入新工作台。
 
 ## 功能对照
 
-下表按 [VVPhmi 使用说明](https://github.com/Artorias-Adon/VVVPrefect-elec-Tools/blob/main/README.md) 中的常用任务整理。
+保留原始工程和记录，先选一份副本核对以下任务。
 
 | 任务 | VVPulse 现在可用 | 继续使用 VVPhmi |
 | --- | --- | --- |
@@ -16,9 +16,13 @@
 | 报警 | 当前工作台可查看信号质量，尚无报警模块 | 规则、越限与恢复、历史统计和确认 |
 | Agent | Bridge 仅使用旧版本机 Agent 的只读查询。仿真命令可输出本地 JSON | 旧版 Agent 的界面操作与采集控制 |
 | 启动任务 | 可指定启动工程和[会话权限](permissions.md)，插件由用户手动打开 | 驱动预加载、仪器识别、自动启动仿真或采集 |
-| 教学与仿真 | Teaching 生成合成实验，[Simulation](schematic.md) 绘制和求解电路，[Logic](logic.md) 验证无状态算术图 | 旧工程配套的设备协议仿真和联调流程 |
+| 教学与仿真 | Teaching 提供合成实验。[Simulation](loop-studio.md) 配合 [Logic](logic.md) 计算电路和离散反馈，支持单步检查控制器、波形复算与设备图回放 | 旧工程配套的设备协议仿真和联调流程 |
+
+已有 VVPulse 工程仍使用 `vvpulse.project/1`。`vvpulse.logic/1` 图可继续做单次求值和 C99 导出。准备闭环实验时请另建 `vvpulse.logic/2` 副本，补齐采样周期、输入和输出单位，再在 Simulation 核对信号映射。完整实验保存为 `.loop.json`，仅打开 `.vvp.json` 无法恢复控制器和电路。
 
 ## 先试一份数据
+
+- **先用合成数据熟悉流程**。选装 Teaching、Simulation 和 Logic。在 Teaching 导出[闭环降压实验](control-lab.md)，再在 Simulation 选择「闭环实验」并打开 `buck-control/buck.loop.json`。无需打开任何现场工程。
 
 - **只看已有读数**。使用 Bridge 导出配套的 `snapshot.vvp.json` 与 `recording.csv`，再在 Recordings 依次打开。快照可能遗漏轮询间的变化，读数仍可能敏感。
 - **核对电路**。在 Simulation 选择「转换 VVPhmi 记录」，将「时间」表头的旧数据记录转换为 `time_s,input_v,measured_v`。打开配有驱动 `input_v` 和电压探针 `v` 的电路，载入转换后的 CSV。若要在自己的连接图上回放，请用[探针映射](bindings.md)另存信号长表。电路轨迹与 Recordings 长表用途不同。
