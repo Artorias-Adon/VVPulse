@@ -20,6 +20,13 @@ Thumbs.db
 
 # Keep local projects and measurements outside the public source tree.
 *.vvp.json
+*.vvpack.json
+*.vvmanifest.json
+*.vvbackup
+*.vvautosave
+*.vvautosave.lock
+*.vvwriting
+*.iprj
 *.schematic.json
 *.circuit.json
 *.logic.json

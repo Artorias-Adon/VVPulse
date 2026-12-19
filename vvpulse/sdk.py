@@ -14,6 +14,7 @@ from typing import Protocol
 
 from . import __version__
 from .core import Runtime
+from .panel_api import PanelSession, PanelSpec, declarations
 from .permissions import OFFLINE, AccessSession, CapabilitySpec
 
 GROUP = "vvpulse.providers"
@@ -84,6 +85,23 @@ class Plugin:
             raise PluginError(f"插件 {self.id!r} 未实现 Provider 接口")
         return provider
 
+    def _panel_specs(self, access: AccessSession) -> dict[str, PanelSpec]:
+        """Resolve only after Studio has obtained explicit panel consent."""
+        if not access.audit("plugin", self):
+            raise PluginError("当前会话不能打开插件面板")
+        try:
+            provider = self._provider()
+            if not access.permits("plugin", self):
+                raise PluginError("当前会话不能读取面板声明")
+            specs = declarations(provider)
+            if not access.permits("plugin", self):
+                raise PluginError("当前会话不能打开此面板")
+            return specs
+        except ValueError as exc:
+            raise PluginError(str(exc)) from exc
+        except Exception as exc:
+            raise PluginError("读取插件面板声明失败，请核对插件版本") from exc
+
     def _resolve(self, feature, version):
         # A feature name never becomes a module or attribute lookup.
         table = getattr(self._provider(), "capabilities", None)
@@ -132,15 +150,26 @@ class CapabilitySession:
         self._closed = True
         self._grants.clear()
 
+    def revoke(self, identifier):
+        """Drop grants both to and from a disabled provider, without resolving code."""
+        for grant, (provider, caller, _) in tuple(self._grants.items()):
+            if provider.id == identifier or getattr(caller, "id", None) == identifier:
+                del self._grants[grant]
+
+    def _epochs(self, key, caller):
+        return (self.access.plugin_epoch(key[0]),
+                self.access.plugin_epoch(caller.id) if caller is not None else 0)
+
     def _deny(self, key, message):
         self.access.capability_event(key, "拒绝")
         raise PluginError(message)
 
-    def _check(self, key, plugin, caller):
+    def _check(self, key, plugin, caller, epochs):
         if (self._closed or type(plugin) is not Plugin or type(plugin.id) is not str or plugin.id != key[0]
                 or not any(item is plugin for item in self.providers)
                 or not self.access.permits("plugin", plugin)
-                or (caller is not None and not self.access.permits("plugin", caller))):
+                or (caller is not None and not self.access.permits("plugin", caller))
+                or epochs != self._epochs(key, caller)):
             self._deny(key, "该插件功能在当前会话中不可用，请核对权限与组件来源。")
 
     def request(self, provider_id, feature, version, *, confirm, editor_context, caller=None):
@@ -159,8 +188,11 @@ class CapabilitySession:
         if len(matches) != 1:
             self._deny(key, f"未找到唯一可用的 {provider_id.title()} 插件，请检查安装和入口。")
         plugin = matches[0]
-        self._check(key, plugin, caller)
-        grant = id(caller), key
+        if caller is not None and not isinstance(getattr(caller, "id", None), str):
+            self._deny(key, "调用方没有有效的插件标识。")
+        epochs = self._epochs(key, caller)
+        self._check(key, plugin, caller, epochs)
+        grant = id(caller), key, epochs
         if grant in self._grants:
             granted, source, handle = self._grants[grant]
             if granted is not plugin or source is not caller:
@@ -179,26 +211,26 @@ class CapabilitySession:
             if consent is not True:
                 self.access.capability_event(key, "取消")
                 return None
-            self._check(key, plugin, caller)
+            self._check(key, plugin, caller, epochs)
             try:
                 callback = plugin._resolve(feature, version)
             except Exception as exc:
                 self.access.capability_event(key, "失败")
                 raise PluginError(f"{provider_id.title()} 无法提供「{spec.title}」，"
                                   "请核对插件版本和安装。") from exc
-            self._check(key, plugin, caller)
-            handle = self._guarded(key, plugin, caller, callback, editor_context if spec.editor else None)
+            self._check(key, plugin, caller, epochs)
+            handle = self._guarded(key, plugin, caller, epochs, callback, editor_context if spec.editor else None)
             self._grants[grant] = (plugin, caller, handle)
             self.access.capability_event(key, "授权")
             return handle
         finally:
             self._pending.discard(key)
 
-    def _guarded(self, key, plugin, caller, callback, context):
+    def _guarded(self, key, plugin, caller, epochs, callback, context):
         def invoke(*args, **kwargs):
             if context is not None and get_ident() != self._owner:
                 self._deny(key, "请在工作台线程打开编辑器。")
-            self._check(key, plugin, caller)
+            self._check(key, plugin, caller, epochs)
             try:
                 if context is None:
                     result = callback(*args, **kwargs)
@@ -212,7 +244,7 @@ class CapabilitySession:
                 self.access.capability_event(key, "失败")
                 title = self.access.capabilities[key].title
                 raise PluginError(f"{plugin.id.title()} 的「{title}」执行失败。") from exc
-            self._check(key, plugin, caller)
+            self._check(key, plugin, caller, epochs)
             if context is None and result is None:
                 self.access.capability_event(key, "失败")
                 raise PluginError("该插件功能未返回计算结果。")

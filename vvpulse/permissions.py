@@ -12,8 +12,31 @@ ACCESS = {
     "offline": "离线分析",
     "view": "只看工程",
 }
+ROLE_TITLES = {
+    "personal": "个人", "admin": "管理员", "engineer": "工程师",
+    "analyst": "分析员", "observer": "观察员",
+}
+ROLE_LIMITS = {
+    "personal": "engineering", "admin": "engineering", "engineer": "engineering",
+    "analyst": "offline", "observer": "view",
+}
+
+
+def restricted_mode(role, *modes):
+    """Intersect the account ceiling and each requested access restriction."""
+    if role not in ROLE_LIMITS or any(mode not in ACCESS for mode in modes):
+        raise ValueError("不支持的角色或权限模式")
+    return max((ROLE_LIMITS[role], *modes), key=tuple(ACCESS).index)
+
+
 OFFLINE = ("teaching", "recordings", "simulation", "logic")
-ACTIONS = {"plugin": "打开插件", "install": "安装插件", "new": "新建工程"}
+ACTIONS = {
+    "plugin": "打开插件", "install": "安装插件", "new": "新建工程",
+    "project_edit": "编辑工程", "project_save": "保存工程",
+    "project_export": "导出工程", "project_import": "导入工程",
+    "diagnostic_export": "导出诊断", "accounts": "管理用户", "password": "修改口令",
+    "plugin_settings": "调整插件状态", "remove": "移除插件", "download": "获取插件",
+}
 MAX_EVENTS = 80
 
 
@@ -70,19 +93,48 @@ class Event:
 class AccessSession:
     """Monotone restrictions on future operations. Keep only a bounded in-memory log."""
 
-    def __init__(self, mode="engineering", *, capabilities=None):
+    def __init__(self, mode="engineering", *, capabilities=None, session=None):
         if mode not in ACCESS:
             raise ValueError("不支持的权限模式")
         self._lock = RLock()
+        self._session = session
+        self._role = session.role if session is not None else "personal"
+        self._expired = False
+        self._disabled = set()
+        self._removed = set()
+        self._epochs = {}
+        mode = restricted_mode(self._role, mode, session.access if session is not None else mode)
         self._capabilities = _registered(capabilities)
         self._mode = mode
         self._history = deque(maxlen=MAX_EVENTS)
         self._record("启动", ACCESS[mode], "生效")
 
     @property
+    def session(self):
+        return self._session
+
+    @property
+    def role(self):
+        return self._role
+
+    @property
+    def role_title(self):
+        return ROLE_TITLES[self._role]
+
+    @property
+    def active(self):
+        with self._lock:
+            if not self._expired and self.session is not None and self.session.store is not None:
+                if not self.session.store.is_current(self.session):
+                    self._expired = True
+                    self._mode = "view"
+                    self._record("结束会话", "用户状态", "已过期")
+            return not self._expired
+
+    @property
     def mode(self):
         with self._lock:
-            return self._mode
+            return self._mode if self.active else "view"
 
     @property
     def capabilities(self):
@@ -99,7 +151,8 @@ class AccessSession:
 
     def tighten(self, mode):
         with self._lock:
-            if mode not in ACCESS or tuple(ACCESS).index(mode) < tuple(ACCESS).index(self._mode):
+            if (not self.active or mode not in ACCESS
+                    or tuple(ACCESS).index(mode) < tuple(ACCESS).index(self._mode)):
                 self._record("调整权限", "提高权限", "拒绝")
                 raise ValueError("当前会话不能放宽权限，请关闭并重新启动。")
             if mode != self._mode:
@@ -107,14 +160,57 @@ class AccessSession:
                 self._record("收紧权限", ACCESS[mode], "生效")
 
     def permits(self, action, plugin=None):
-        if action not in ACTIONS:
+        if action not in ACTIONS or not self.active:
             return False
-        if self.mode == "engineering":
+        if action == "password":
+            return self.role != "personal"
+        if action in ("install", "accounts", "remove", "download") and self.role not in ("personal", "admin"):
+            return False
+        if action == "plugin" and plugin is not None and not self.plugin_enabled(getattr(plugin, "id", None)):
+            return False
+        if self._mode == "engineering":
             return True
-        if self.mode == "offline" and action == "plugin":
+        if self._mode == "offline" and action == "plugin":
             from .sdk import Plugin
             return type(plugin) is Plugin and plugin.id in OFFLINE and plugin.matches_offline_package()
         return False
+
+    @property
+    def disabled_plugins(self):
+        with self._lock:
+            return frozenset(self._disabled)
+
+    def plugin_enabled(self, identifier):
+        with self._lock:
+            return (isinstance(identifier, str) and identifier not in self._disabled
+                    and identifier not in self._removed)
+
+    def plugin_epoch(self, identifier):
+        with self._lock:
+            return self._epochs.get(identifier, 0)
+
+    def disable_plugins(self, identifiers):
+        """Apply the local preference before exposing any discovered metadata."""
+        with self._lock:
+            for identifier in identifiers:
+                self._disabled.add(identifier)
+                self._epochs[identifier] = self.plugin_epoch(identifier) + 1
+
+    def set_plugin_enabled(self, identifier, enabled):
+        with self._lock:
+            if not self.require("plugin_settings") or identifier in self._removed:
+                return False
+            if enabled:
+                self._disabled.discard(identifier)
+            else:
+                self._disabled.add(identifier)
+            self._epochs[identifier] = self.plugin_epoch(identifier) + 1
+            return True
+
+    def mark_removed(self, identifier):
+        with self._lock:
+            self._removed.add(identifier)
+            self._epochs[identifier] = self.plugin_epoch(identifier) + 1
 
     def capability_event(self, key, result):
         """Record a known feature, never a path, graph, argument or exception."""
@@ -136,3 +232,7 @@ class AccessSession:
             target = name if type(name) is str and name in (*OFFLINE, "designer", "bridge") else "其他插件"
         self._record(ACTIONS[action], target, "取消" if cancelled else "允许" if allowed else "拒绝")
         return allowed and not cancelled
+
+    def require(self, action, plugin=None):
+        """Gate a concrete action and record its decision before any side effect."""
+        return self.audit(action, plugin)

@@ -66,4 +66,61 @@ def icon(symbol, color="#35506c"):
                 QPointF(x, y) for x, y in
                 [(2, 12), (7, 12), (10, 5), (14, 19), (17, 12), (22, 12)]
             ]))
+        elif symbol == "search":
+            p.drawEllipse(QPointF(10, 10), 6.5, 6.5)
+            p.drawLine(15, 15, 21, 21)
+        elif symbol == "help":
+            p.drawEllipse(QPointF(12, 12), 9, 9)
+            p.drawArc(QRectF(9, 7, 6, 6), -90 * 16, 265 * 16)
+            p.drawLine(12, 13, 12, 14)
+            p.drawPoint(12, 17)
+        elif symbol == "settings":
+            for x, y in ((8, 6), (16, 12), (10, 18)):
+                p.drawLine(3, y, x - 2, y)
+                p.drawLine(x + 2, y, 21, y)
+                p.drawEllipse(QPointF(x, y), 2, 2)
+        elif symbol == "file":
+            p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in
+                                      [(5, 3), (14, 3), (19, 8), (19, 21), (5, 21)]]))
+            p.drawLine(14, 3, 14, 8)
+            p.drawLine(14, 8, 19, 8)
+            p.drawLine(9, 13, 15, 13)
+            p.drawLine(9, 17, 13, 17)
+        elif symbol == "save":
+            p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in
+                                      [(4, 4), (16, 4), (20, 8), (20, 20), (4, 20)]]))
+            p.drawRect(8, 4, 7, 5)
+            p.drawRect(8, 14, 8, 6)
+        elif symbol == "edit":
+            p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in
+                                      [(4, 20), (5, 15), (17, 3), (21, 7), (9, 19)]]))
+            p.drawLine(14, 6, 18, 10)
+        elif symbol == "float":
+            p.drawRect(8, 4, 12, 12)
+            p.drawPolyline(QPolygonF([QPointF(x, y) for x, y in
+                                       [(8, 9), (4, 9), (4, 20), (15, 20), (15, 16)]]))
+        elif symbol == "dock":
+            p.drawRect(3, 5, 18, 14)
+            p.drawLine(14, 5, 14, 19)
+        elif symbol == "close":
+            p.drawLine(6, 6, 18, 18)
+            p.drawLine(18, 6, 6, 18)
+        elif symbol == "devices":
+            p.drawRect(3, 4, 7, 6)
+            p.drawRect(14, 14, 7, 6)
+            p.drawLine(6, 10, 6, 17)
+            p.drawLine(6, 17, 14, 17)
+        elif symbol == "focus":
+            for _ in range(4):
+                p.drawLine(3, 10, 3, 7)
+                p.drawLine(3, 7, 7, 7)
+                p.translate(24, 0)
+                p.rotate(90)
+            p.drawEllipse(QPointF(12, 12), 2.5, 2.5)
+        elif symbol == "fullscreen":
+            p.drawRect(3, 5, 18, 14)
+            p.drawLine(9, 8, 6, 8)
+            p.drawLine(6, 8, 6, 11)
+            p.drawLine(15, 16, 18, 16)
+            p.drawLine(18, 16, 18, 13)
     return QIcon(pixmap)

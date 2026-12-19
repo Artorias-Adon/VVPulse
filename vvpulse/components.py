@@ -1,15 +1,17 @@
-"""Install one offline component matching the manifest embedded in this Studio build."""
+"""Manage only the exact component contents registered by this Studio build."""
 
 from __future__ import annotations
 
 import hashlib
 import io
 import os
+import re
 import stat
 import zlib
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from . import __version__
@@ -17,6 +19,42 @@ from . import __version__
 COMPONENT_IDS = ("teaching", "recordings", "logic", "simulation", "designer", "bridge")
 _MAX_ARCHIVE = 4 * 1024 * 1024
 _MAX_CONTENT = 8 * 1024 * 1024
+MAX_BUNDLE = 25 * 1024 * 1024
+_ZIP_ERRORS = (BadZipFile, zlib.error, RuntimeError, EOFError, OverflowError)
+
+
+@dataclass(frozen=True, slots=True)
+class ComponentPackage:
+    name: str
+    data: bytes = field(repr=False)
+
+    @property
+    def fingerprint(self):
+        return hashlib.sha256(self.data).hexdigest()
+
+
+def _entry(item, key):
+    return (item.orig_filename == key and not item.is_dir() and not item.flag_bits & 1
+            and item.compress_type in (ZIP_STORED, ZIP_DEFLATED)
+            and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
+            and not item.external_attr & (stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_DIRECTORY)
+            and ":" not in key and "\\" not in key
+            and not any(p in ("", ".", "..") for p in key.split("/")))
+
+
+def _read(path, limit):
+    from .project_files import checked_path
+
+    info = _plain(checked_path(path), directory=False)
+    if info.st_size > limit or info.st_nlink != 1:
+        raise ValueError("插件包大小超限或文件存在链接。")
+    with path.open("rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError("插件包已变化，请重新选择。")
+        data = stream.read(limit + 1)
+    if len(data) != info.st_size:
+        raise ValueError("插件包已变化，请重新选择。")
+    return data
 
 
 def _plain(path: Path, *, directory: bool) -> os.stat_result:
@@ -49,13 +87,16 @@ class ComponentInstaller:
     def verified_ids(self) -> tuple[str, ...]:
         """Check the whole optional import root before it can enter sys.path."""
         _plain(self.install_dir, directory=True)
+        return self._verified_ids(self.target)
+
+    def _verified_ids(self, target: Path) -> tuple[str, ...]:
         try:
-            _plain(self.target, directory=True)
+            _plain(target, directory=True)
         except FileNotFoundError:
             return ()
         roots = {root: name for name in COMPONENT_IDS for root in _roots(name)}
         present = set()
-        with os.scandir(self.target) as entries:
+        with os.scandir(target) as entries:
             for count, entry in enumerate(entries, 1):
                 if count > 128:
                     raise ValueError("插件目录项目过多")
@@ -74,7 +115,7 @@ class ComponentInstaller:
             size = 0
             while pending:
                 relative = pending.pop()
-                folder = self.target / relative
+                folder = target / relative
                 if relative not in dirs:
                     raise ValueError("插件不在本次构建清单中")
                 _plain(folder, directory=True)
@@ -100,12 +141,8 @@ class ComponentInstaller:
                 raise ValueError("组件文件不完整")
         return tuple(sorted(present))
 
-    def _verify(self, path: Path) -> tuple[str, dict[str, bytes]]:
-        if path.suffix.lower() != ".vvpplugin" or _plain(path, directory=False).st_size > _MAX_ARCHIVE:
-            raise ValueError("请选择不超过 4 MiB 的 .vvpplugin 文件。")
-        with path.open("rb") as stream:
-            data = stream.read(_MAX_ARCHIVE + 1)
-        if len(data) > _MAX_ARCHIVE:
+    def _decode(self, data: bytes) -> tuple[str, dict[str, bytes]]:
+        if type(data) is not bytes or len(data) > _MAX_ARCHIVE:
             raise ValueError("离线插件包过大。")
         with ZipFile(io.BytesIO(data)) as archive:
             entries = archive.infolist()
@@ -122,17 +159,53 @@ class ComponentInstaller:
             payload = {}
             for key, digest in self._files[name].items():
                 item = archive.getinfo(key)
-                if (item.orig_filename != key or item.is_dir() or item.flag_bits & 1
-                        or item.compress_type not in (ZIP_STORED, ZIP_DEFLATED)
-                        or stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG)
-                        or item.external_attr & (stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_DIRECTORY)
-                        or ":" in key or "\\" in key or any(p in ("", ".", "..") for p in key.split("/"))):
+                if not _entry(item, key):
                     raise ValueError("插件包包含不支持的文件类型或路径。")
                 content = archive.read(item)
                 if len(content) != item.file_size or hashlib.sha256(content).hexdigest() != digest:
                     raise ValueError("文件校验失败，请选择与安装程序同一次构建的插件包。")
                 payload[key] = content
             return name, payload
+
+    def inspect_bundle(self, source: Path | bytes) -> tuple[ComponentPackage, ...]:
+        """Retain verified inner packages in memory. Never extract archive paths."""
+        data = _read(source, MAX_BUNDLE) if isinstance(source, Path) else source
+        if type(data) is not bytes or len(data) > MAX_BUNDLE:
+            raise ValueError("请选择不超过 25 MiB 的离线插件合集。")
+        names = {f"VVPulse-{__version__}-{name}.vvpplugin": name for name in COMPONENT_IDS}
+        packages = {}
+        try:
+            with ZipFile(io.BytesIO(data)) as archive:
+                items = archive.infolist()
+                keys = {entry.filename for entry in items}
+                if (len(keys) != len(items) or keys - {"SHA256SUMS.txt"} != names.keys()
+                        or any(not _entry(entry, entry.filename) for entry in items)):
+                    raise ValueError("请选择同版本官方离线合集，须包含完整的六个插件包。")
+                for key, name in names.items():
+                    item = archive.getinfo(key)
+                    if item.file_size > _MAX_ARCHIVE:
+                        raise ValueError("单个插件包超过 4 MiB 限制。")
+                    raw = archive.read(item)
+                    actual, _ = self._decode(raw)
+                    if actual != name:
+                        raise ValueError("插件包内容与文件名不一致。")
+                    packages[key] = ComponentPackage(name, raw)
+                if "SHA256SUMS.txt" in keys:
+                    item = archive.getinfo("SHA256SUMS.txt")
+                    if item.file_size > 4096:
+                        raise ValueError("插件包摘要文件过大。")
+                    lines = archive.read(item).decode("utf-8-sig").splitlines()
+                    checks = {}
+                    for line in lines:
+                        match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](?:offline/)?([^/]+)", line)
+                        if not match or match[2] in checks:
+                            raise ValueError("插件包摘要格式不正确。")
+                        checks[match[2]] = match[1].lower()
+                    if checks != {key: package.fingerprint for key, package in packages.items()}:
+                        raise ValueError("插件包摘要与实际内容不符。")
+        except _ZIP_ERRORS as exc:
+            raise ValueError("无法读取离线插件合集。") from exc
+        return tuple(packages.values())
 
     def _check_target(self, name: str) -> None:
         _plain(self.install_dir, directory=True)
@@ -148,14 +221,44 @@ class ComponentInstaller:
 
     def add(self, path: Path, confirm: Callable[[str], bool]) -> str | None:
         """Verify before asking. Retain those exact bytes through the confirmation dialog."""
+        if path.suffix.lower() != ".vvpplugin":
+            raise ValueError("请选择 .vvpplugin 文件。")
         try:
-            name, payload = self._verify(path)
-        except (BadZipFile, zlib.error, RuntimeError, EOFError) as exc:
+            name, payload = self._decode(_read(path, _MAX_ARCHIVE))
+        except _ZIP_ERRORS as exc:
             raise ValueError("无法读取离线插件包，请检查文件是否完整。") from exc
         self._check_target(name)
         if not confirm(name):
             return None
-        self._check_target(name)
+        self._install((name,), payload)
+        return name
+
+    def add_selected(self, packages, confirm, *, allowed):
+        """No publication until the entire selection passes verification and consent."""
+        names, payload = [], {}
+        for package in packages:
+            if type(package) is not ComponentPackage or package.name in names:
+                raise ValueError("请勿重复选择组件。")
+            try:
+                name, content = self._decode(package.data)
+            except _ZIP_ERRORS as exc:
+                raise ValueError("无法读取选中的插件包。") from exc
+            if name != package.name:
+                raise ValueError("组件标识不一致。")
+            self._check_target(name)
+            names.append(name)
+            payload.update(content)
+        if not names or not all(allowed() and confirm(package) is True for package in packages):
+            return ()
+        if not allowed():
+            return ()
+        self._install(names, payload)
+        return tuple(names)
+
+    def _install(self, names, payload):
+        for name in names:
+            self._check_target(name)
+        self.verified_ids()
         with TemporaryDirectory(prefix=".vvpulse-", dir=self.install_dir) as scratch:
             stage = Path(scratch)
             for key, data in payload.items():
@@ -163,22 +266,22 @@ class ComponentInstaller:
                 file.parent.mkdir(parents=True, exist_ok=True)
                 with file.open("xb") as stream:
                     stream.write(data)
-            self._publish(name, stage)
-        return name
+            self._publish(names, stage)
 
-    def _publish(self, name: str, stage: Path) -> None:
+    def _publish(self, names, stage: Path) -> None:
         # Publish entry-point metadata last. Until then the new component is undiscoverable.
-        self._check_target(name)
+        for name in names:
+            self._check_target(name)
         created = False
         published = []
-        staged = {key: _plain(stage / key, directory=False) for key in self._files[name]}
+        staged = {key: _plain(stage / key, directory=False) for name in names for key in self._files[name]}
         try:
             try:
                 self.target.mkdir()
                 created = True
             except FileExistsError:
                 pass
-            for root in _roots(name):
+            for root in (root for name in names for root in _roots(name)):
                 _plain(self.target, directory=True)
                 destination = self.target / root
                 if os.path.lexists(destination):
@@ -202,10 +305,7 @@ class ComponentInstaller:
                             file.unlink()
                     except (OSError, ValueError):
                         continue
-                try:
-                    destination.rmdir()
-                except OSError:
-                    pass
+                _prune(destination, staged)
             if created:
                 try:
                     self.target.rmdir()

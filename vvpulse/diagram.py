@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from .routing import label_position, routes
+from .workspace_theme import LIGHT
 
 CARD = QRectF(-85, -40, 170, 80)
 SOURCE_TAGS = {"simulation_synthetic": "合成", "simulation": "仿真"}
@@ -20,9 +21,9 @@ def reading_text(value, unit):
     return str(value) if not unit or unit == "1" else f"{value} {unit}"
 
 
-def _draw_dots(p, rect):
-    p.fillRect(rect, QColor("#f5f8fb"))
-    p.setPen(QPen(QColor("#d7e1ec"), 1.6, Qt.SolidLine, Qt.RoundCap))
+def _draw_dots(p, rect, theme=LIGHT):
+    p.fillRect(rect, QColor(theme.canvas))
+    p.setPen(QPen(QColor(theme.dots), 1.6, Qt.SolidLine, Qt.RoundCap))
     for x in range(12, rect.right() + 1, 22):
         p.drawPoints([QPointF(x, y) for y in range(12, rect.bottom() + 1, 22)])
 
@@ -32,18 +33,19 @@ def _dots(owner, p, rect):
     # uncommon fractional scale, draw directly instead of stretching a tile.
     ratio = p.device().devicePixelRatioF()
     cache = getattr(owner, "_dot_cache", None)
-    key = (ratio, p.testRenderHint(QPainter.Antialiasing))
+    theme = getattr(owner, "theme", LIGHT)
+    key = (ratio, p.testRenderHint(QPainter.Antialiasing), theme)
     if not cache or cache[0] != key:
         side = next((n for n in (22, 44, 88, 176, 352) if (n * ratio).is_integer()), None)
         if side is None:
-            _draw_dots(p, rect)
+            _draw_dots(p, rect, theme)
             return
         pixels = round(side * ratio)
         tile = QPixmap(pixels, pixels)
         tile.setDevicePixelRatio(ratio)
         with QPainter(tile) as painter:
             painter.setRenderHint(QPainter.Antialiasing, key[1])
-            _draw_dots(painter, QRectF(0, 0, side, side).toRect())
+            _draw_dots(painter, QRectF(0, 0, side, side).toRect(), theme)
         cache = owner._dot_cache = (key, tile)
     p.drawTiledPixmap(rect, cache[1])
 
@@ -123,9 +125,12 @@ class _Card(QGraphicsItem):
                 value = "未采样"
             else:
                 value = str(sample.value) if isinstance(sample.value, bool) else f"{sample.value:.5g}"
-            reading = reading_text(value, signal.unit)
+            reading = reading_text(value, signal.unit) if sample else value
             detail += f"\n{signal.name} · {signal.id}\n"
-            detail += f"{reading_text(sample.value, signal.unit)} · {sample.quality}" if sample else reading
+            if sample:
+                detail += f"{reading_text(sample.value, signal.unit)} · {sample.quality}"
+            else:
+                detail += f"单位 {signal.unit} · {reading}" if signal.unit else reading
         if (reading, warning, tag) != (self.reading, self.warning, self.tag):
             self.reading, self.warning, self.tag = reading, warning, tag
             self.update()
@@ -150,26 +155,37 @@ class _Card(QGraphicsItem):
         self.update()
 
     def paint(self, p, option, widget=None):
+        t = self.view.theme
+        if self.view.overview:
+            # A 13 px reading would have fewer than five logical pixels. Keep
+            # the topology, selection and warning visible, with full tooltips.
+            active = self.active or self.hovered
+            p.setBrush(QColor(t.active if self.active else t.paper))
+            p.setPen(QPen(QColor(t.focus if active else t.edge), 0))
+            p.drawRect(CARD)
+            color = t.warning if self.warning else ("#59dfca" if self.active else t.accent)
+            p.fillRect(QRectF(-70, -23, 22, 46), QColor(color))
+            return
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#0e1b3650"))
         p.drawRoundedRect(CARD.translated(0, 2), 10, 10)
-        p.setBrush(QColor("#143b59" if self.active else "#ffffff"))
-        outline = "#0a9a90" if self.active or self.hovered else "#bccddb"
+        p.setBrush(QColor(t.active if self.active else t.paper))
+        outline = t.focus if self.active or self.hovered else t.edge
         p.setPen(QPen(QColor(outline), 2 if self.active else 1.2))
         p.drawRoundedRect(CARD, 10, 10)
-        x = _symbol(p, self.node.kind, QColor("#59dfca" if self.active else "#008c80"))
+        x = _symbol(p, self.node.kind, QColor("#59dfca" if self.active else t.accent))
         end = 34 if self.tag else 73
         if self.tag:
             tag = QRectF(38, -23, 34, 18)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#265777" if self.active else "#e8f3fa"))
+            p.setBrush(QColor("#265777" if self.active else t.tag))
             p.drawRoundedRect(tag, 4, 4)
-            p.setPen(QColor("#ccecff" if self.active else "#336487"))
+            p.setPen(QColor("#ccecff" if self.active else t.info))
             p.setFont(_font(11))
             p.drawText(tag, Qt.AlignCenter, self.tag)
         title = _font(15, True)
         p.setFont(title)
-        p.setPen(QColor("#ffffff" if self.active else "#163451"))
+        p.setPen(QColor("#ffffff" if self.active else t.ink))
         p.drawText(QRectF(x, -28, end - x, 27), Qt.AlignVCenter,
                    QFontMetricsF(title).elidedText(self.node.name, Qt.ElideRight, end - x - 2))
         small = _font(12)
@@ -178,20 +194,23 @@ class _Card(QGraphicsItem):
         width = min(95, QFontMetricsF(number).horizontalAdvance(self.reading) + 2)
         if self.primary:
             p.setFont(small)
-            p.setPen(QColor("#c4dee9" if self.active else "#536b83"))
+            p.setPen(QColor("#c4dee9" if self.active else t.muted))
             available = right - width + 63
+            caption = self.primary.name
+            if self.reading == "未采样" and self.primary.unit not in ("", "1"):
+                caption += f" ({self.primary.unit})"
             p.drawText(QRectF(-69, 3, available, 25), Qt.AlignVCenter,
-                       QFontMetricsF(small).elidedText(self.primary.name, Qt.ElideRight, available))
-            p.setPen(QColor("#e8fafc" if self.active else "#1b4661"))
+                       QFontMetricsF(small).elidedText(caption, Qt.ElideRight, available))
+            p.setPen(QColor("#e8fafc" if self.active else t.text))
             p.setFont(number)
             p.drawText(QRectF(right - width, 3, width, 25), Qt.AlignRight | Qt.AlignVCenter,
                        QFontMetricsF(number).elidedText(self.reading, Qt.ElideRight, width))
             if self.warning:
-                p.setPen(QColor("#ffd285" if self.active else "#af5400"))
+                p.setPen(QColor("#ffd285" if self.active else t.warning))
                 p.drawText(QRectF(58, 3, 15, 25), Qt.AlignCenter, "!")
             return
         p.setFont(small)
-        p.setPen(QColor("#c4dee9" if self.active else "#536b83"))
+        p.setPen(QColor("#c4dee9" if self.active else t.muted))
         p.drawText(QRectF(-69, 3, 140, 25), Qt.AlignVCenter, self.reading)
 
 
@@ -217,6 +236,14 @@ class Connector:
             if self.label or index is not None:
                 item.setToolTip(escape(self.label or "双击编辑连线"))
         self.redraw(points)
+
+    def set_theme(self, theme):
+        ink = QColor(theme.wire)
+        self.path.setPen(QPen(ink, 2))
+        self.arrow.setBrush(ink)
+        if self.label:
+            self.text.setBrush(QColor(theme.info))
+            self.bg.setBrush(QColor(theme.canvas))
 
     def redraw(self, points):
         vertices = [QPointF(*p) for p in points]
@@ -251,6 +278,7 @@ class Diagram(QGraphicsView):
 
     def __init__(self, runtime, parent=None):
         super().__init__(parent)
+        self.theme = LIGHT
         self.setScene(QGraphicsScene(self))
         self.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
         self.setFrameShape(QGraphicsView.NoFrame)
@@ -271,10 +299,20 @@ class Diagram(QGraphicsView):
             if group:
                 self.primary_cards[group[0].id] = card
             self.scene().addItem(card)
-        for link, points in zip(runtime.project.links, routes(runtime.project), strict=True):
+        self.overview = False
+        self.connectors = [
             Connector(self.scene(), link, points)
+            for link, points in zip(runtime.project.links, routes(runtime.project), strict=True)
+        ]
         self.bounds = self.scene().itemsBoundingRect().adjusted(-28, -28, 28, 28)
         self.setSceneRect(self.bounds.adjusted(-4000, -4000, 4000, 4000))
+
+    def set_theme(self, theme):
+        if theme != self.theme:
+            self.theme = theme
+            for wire in self.connectors:
+                wire.set_theme(theme)
+            self.viewport().update()
 
     def refresh(self, changes):
         for key in changes & self.primary_cards.keys():
@@ -308,6 +346,13 @@ class Diagram(QGraphicsView):
         self.centerOn(self.bounds.center())
 
     def _scale_to(self, scale):
+        overview = scale < .37
+        if overview != self.overview:
+            self.overview = overview
+            for wire in self.connectors:
+                if wire.label:
+                    wire.text.setVisible(not overview)
+                    wire.bg.setVisible(not overview and bool(wire.text.text()))
         factor = scale / self.transform().m11()
         self.scale(factor, factor)
         self.zoom_changed.emit(round(scale * 100))

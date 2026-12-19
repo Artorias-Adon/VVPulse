@@ -2,223 +2,50 @@
 
 import sys
 from contextlib import contextmanager
-from html import escape
-from pathlib import Path
+from time import perf_counter_ns
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence
+from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
-    QListView, QListWidget, QMainWindow, QMessageBox, QPushButton, QSizePolicy,
-    QStyledItemDelegate, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QFileDialog, QListWidget,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QStackedWidget, QToolBar,
+    QVBoxLayout, QWidget,
 )
 
 from . import sdk
 from .brand import icon, logo
-from .core import Project, ProjectError, Runtime
-from .diagram import Canvas, Diagram, SOURCE_TAGS
+from .core import ProjectError
+from .diagnostics import SessionMetrics
 from .permissions import ACCESS, AccessSession
+from .plugin_center import PLUGIN_USES, PluginsDialog as _Plugins, load_disabled
+from .project_ui import ProjectController
+from .settings_ui import StudioSettings
+from .workspace import (
+    ActionButton, ElidedLabel, MapPage, Navigation, Pane, SignalList, Signals,
+    Welcome, label as _label, row, sync_buttons,
+)
+from .workspace_layouts import WorkspaceLayouts
+from .workspace_theme import current_theme, surface
 
 MODES = {"offline": "离线", "live": "实时", "replay": "回放", "simulation": "仿真"}
-PLUGIN_USES = {
-    "teaching": "教学实验与合成数据",
-    "designer": "新建与编辑设备连接图",
-    "simulation": "电路仿真、闭环实验与实测对照",
-    "recordings": "查看本地录制数据",
-    "logic": "绘制控制图、单步计算与导出 C99",
-    "bridge": "读取本机 VVPhmi 快照",
-}
 
-STYLE = """
-QWidget#studio, QDialog#plugins { background: #ffffff; }
-QWidget#bar {background: #142c47;}
-QLabel {color: #183650; font-size: 14px; background: transparent;}
-QLabel#wordmark {color: white; font-size: 19px; font-weight: 700;}
-QLabel#tag {color: #aec6dd; font-size: 13px;}
-QLabel#mode {background: #25445e; color: #8de5d5; border-radius: 5px; padding: 5px 10px;}
-QLabel#title {font-size: 24px; font-weight: 700;}
-QLabel#heading {font-size: 16px; font-weight: 600;}
-QLabel#note {font-size: 13px; color: #577087;}
-QLabel#warning {font-size: 13px; color: #805200; background: #fff5dc; padding: 12px; border-radius: 6px;}
-QLabel#command {color: #204361; background: #edf3f8; padding: 10px; border-radius: 5px;}
-QPushButton {
-    color: #244862; background: white; border: 1px solid #cfdae5; border-radius: 6px;
-    padding: 7px 13px; font-size: 14px; min-height: 19px;
-}
-QPushButton:hover, QPushButton:focus { background: #eef6fb; border-color: #729ab3; }
-QPushButton#primary {color: white; background: #007f77; border-color: #007f77;}
-QPushButton#primary:hover, QPushButton#primary:focus {background: #006b63;}
-QPushButton#dark {color: #f4faff; background: #203d59; border-color: #42617c;}
-QPushButton#dark:hover, QPushButton#dark:focus {background: #315672;}
-QPushButton#small {padding: 4px 6px;}
-QFrame#rail {border-left: 1px solid #d9e3ed; background: white;}
-QWidget#toolbar {background: white; border-bottom: 1px solid #dce6ee;}
-QComboBox, QListWidget {
-    font-size: 14px; background: white; color: #183650; border: 1px solid #ccd9e4;
-    border-radius: 5px; padding: 6px; selection-background-color: #d7f3ee;
-    selection-color: #00675f;
-}
-QListWidget::item {padding: 5px;}
-QComboBox QAbstractItemView {background: white; color: #183650;}
-QListView#signals {background: white; border: none;}
-"""
-
-
-def _label(text="", style=""):
-    label = QLabel()
-    label.setTextFormat(Qt.PlainText)
-    label.setText(text)
-    label.setObjectName(style)
-    return label
-
-
-def _button(title, callback, style="", symbol=None):
-    button = QPushButton(title)
-    button.setObjectName(style)
-    button.setCursor(Qt.PointingHandCursor)
-    button.clicked.connect(callback)
-    if symbol:
-        color = "#ffffff" if style in ("dark", "primary") else "#35506c"
-        button.setIcon(icon(symbol, color))
-        button.setIconSize(QSize(18, 18))
-    return button
-
-
-def _row(parent=None, margin=0, gap=10):
-    layout = QHBoxLayout(parent)
-    layout.setContentsMargins(margin, 0, margin, 0)
-    layout.setSpacing(gap)
-    return layout
-
-
-def _stamp(ns):
-    # A provider may use elapsed time, so never assume a Unix epoch.
-    for scale, unit in ((9, "s"), (6, "ms"), (3, "µs")):
-        if ns >= 10 ** scale:
-            whole, rest = divmod(ns, 10 ** scale)
-            fraction = f".{rest:0{scale}d}".rstrip("0").rstrip(".")
-            return f"{whole}{fraction} {unit}"
-    return f"{ns} ns"
-
-
-def _fields(sample):
-    if sample is None:
-        return "—", "未采样", ""
-    value = sample.value
-    text = str(value) if isinstance(value, bool) else f"{value:.8g}"
-    return text, SOURCE_TAGS.get(sample.quality, sample.quality), _stamp(sample.timestamp_ns)
-
-
-def _reading(value, unit):
-    return value if unit in ("", "1") else f"{value} {unit}"
-
-
-class SignalList(QAbstractListModel):
-    """One row per selected signal. Off-screen nodes require no repaint."""
-
-    def __init__(self, runtime, parent):
-        super().__init__(parent)
-        self.runtime = runtime
-        self.rows = ()
-        self.indices = {}
-
-    def select(self, node):
-        self.beginResetModel()
-        self.rows = self.runtime.signals_for(node)
-        self.indices = {s.id: row for row, s in enumerate(self.rows)}
-        self.endResetModel()
-
-    def refresh(self, changes):
-        visible = changes & self.indices.keys()
-        if not visible:
-            return
-        if len(visible) == len(self.rows):
-            self.dataChanged.emit(self.index(0), self.index(len(self.rows) - 1))
-            return
-        rows = iter(sorted(map(self.indices.__getitem__, visible)))
-        first = last = next(rows)
-        for row in rows:
-            if row != last + 1:
-                self.dataChanged.emit(self.index(first), self.index(last))
-                first = row
-            last = row
-        self.dataChanged.emit(self.index(first), self.index(last))
-
-    def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.rows)
-
-    def data(self, index, role=Qt.DisplayRole):
-        if not index.isValid():
-            return None
-        signal = self.rows[index.row()]
-        sample = self.runtime.latest(signal.id)
-        if role == Qt.UserRole:
-            return signal, sample
-        if role in (Qt.DisplayRole, Qt.ToolTipRole):
-            value, quality, when = _fields(sample)
-            if role == Qt.ToolTipRole:
-                if sample:
-                    value, when = str(sample.value), f"{when} ({sample.timestamp_ns} ns)"
-                    if sample.quality in SOURCE_TAGS:
-                        quality = f"{quality} ({sample.quality})"
-                return escape(f"{signal.name} · {signal.id}\n{_reading(value, signal.unit)}\n{quality}  {when}")
-            return f"{signal.name}  {_reading(value, signal.unit)}  {quality}  {when}"
-        return None
-
-
-class _SignalDelegate(QStyledItemDelegate):
-    def sizeHint(self, option, index):
-        return QSize(230, 84)
-
-    def paint(self, painter, option, index):
-        signal, sample = index.data(Qt.UserRole)
-        value, quality, stamp = _fields(sample)
-        painter.save()
-        painter.translate(option.rect.topLeft())
-        width = option.rect.width() - 4
-
-        def draw(text, x, y, w, size, color, bold=False, align=Qt.AlignLeft):
-            font = QFont(option.font)
-            font.setPixelSize(size)
-            font.setBold(bold)
-            painter.setFont(font)
-            painter.setPen(QColor(color))
-            painter.drawText(QRect(x, y, w, 28), align | Qt.AlignVCenter,
-                             QFontMetrics(font).elidedText(text, Qt.ElideRight, w))
-
-        draw(signal.name, 2, 7, width - 96, 14, "#213f5c", True)
-        if sample is None:
-            ink = "#677f93"
-        elif sample.quality in SOURCE_TAGS:
-            ink = "#336487"
-        else:
-            ink = "#008074" if quality == "good" else "#a75b00"
-        draw(quality, width - 90, 7, 90, 13, ink, align=Qt.AlignRight)
-        draw(_reading(value, signal.unit), 2, 39, width - 159, 16, "#163b57", True)
-        draw(stamp, width - 155, 39, 155, 12, "#5a7288", align=Qt.AlignRight)
-        painter.setPen(QColor("#e5edf4"))
-        painter.drawLine(0, 83, width, 83)
-        painter.restore()
-
-
-def _commands(names):
-    commands = _label("\n".join(f"python -m pip install ./plugins/{name}" for name in names), "command")
-    commands.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
-    return commands
-
-
+    
 class _Permissions(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
         self.setWindowTitle("VVPulse 会话权限")
-        self.setObjectName("plugins")
+        self.setObjectName("permissions")
+        self.setStyleSheet(surface(parent.theme, parent.compact) + f"""
+            QDialog#permissions {{ background: {parent.theme.paper}; }}
+            QLabel#warning {{ color: {parent.theme.warning}; padding: 8px; }}
+        """)
         self.setMinimumWidth(518)
         self.session = parent.access
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(10)
-        heading = _row()
-        heading.addWidget(_label("会话权限", "title"))
+        heading = row(gap=10)
+        heading.addWidget(_label("会话权限", "heading"))
         heading.addStretch()
         heading.addWidget(_label("当前 · " + ACCESS[self.session.mode], "heading"))
         layout.addLayout(heading)
@@ -233,20 +60,24 @@ class _Permissions(QDialog):
         for event in reversed(self.session.history):
             history.addItem(f"{event.time}     {event.result}     {event.action}   ·   {event.target}")
         layout.addWidget(history)
-        row = _row()
+        controls = row(gap=10)
         self.choice = QComboBox()
         self.choice.setAccessibleName("会话权限")
         levels = list(ACCESS)
         for mode in levels[levels.index(self.session.mode):]:
             self.choice.addItem(ACCESS[mode], mode)
         self.choice.setEnabled(self.choice.count() > 1)
-        row.addWidget(self.choice, 1)
-        row.addWidget(_button("关闭", self.reject))
-        submit = _button("收紧权限", self.confirm, "primary")
+        controls.addWidget(self.choice, 1)
+        close = QPushButton("关闭")
+        close.clicked.connect(self.reject)
+        controls.addWidget(close)
+        submit = QPushButton("收紧权限")
+        submit.setObjectName("primary")
+        submit.clicked.connect(self.confirm)
         submit.setEnabled(False)
         self.choice.currentIndexChanged.connect(lambda index: submit.setEnabled(index > 0))
-        row.addWidget(submit)
-        layout.addLayout(row)
+        controls.addWidget(submit)
+        layout.addLayout(controls)
 
     def confirm(self):
         selected = self.choice.currentData()
@@ -256,145 +87,6 @@ class _Permissions(QDialog):
         ) == QMessageBox.Yes:
             self.session.tighten(selected)
             self.accept()
-
-
-class _Plugins(QDialog):
-    def __init__(self, parent, *, designer=False):
-        super().__init__(parent)
-        self.access = parent.access
-        self.providers = [p for p in parent.permitted_plugins() if not designer or p.id == "designer"]
-        can_install = self.access.permits("install")
-        self.setWindowTitle("VVPulse 插件中心")
-        self.setObjectName("plugins")
-        self.setMinimumWidth(510)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(10)
-        heading = _row()
-        heading.addWidget(_label("新建工程" if designer else "插件中心", "title"))
-        heading.addStretch()
-        heading.addWidget(_label(ACCESS[self.access.mode], "note"))
-        layout.addLayout(heading)
-        if parent.discovery_error:
-            warning = _label(parent.discovery_error, "warning")
-            warning.setWordWrap(True)
-            layout.addWidget(warning)
-        if self.providers:
-            self.choices = QListWidget(self)
-            for provider in self.providers:
-                use = PLUGIN_USES.get(provider.id)
-                title = provider.title if provider.title.casefold() == provider.id.casefold() else (
-                    f"{provider.title}  /  {provider.id}")
-                self.choices.addItem(f"{use}    ·    {title}" if use else title)
-            self.choices.setCurrentRow(0)
-            self.choices.ensurePolished()
-            rows = min(6, len(self.providers))
-            self.choices.setFixedHeight(min(218, rows * max(30, self.choices.sizeHintForRow(0)) + 16))
-            layout.addWidget(self.choices)
-            warning = _label("插件将以当前用户权限运行。请确认你信任该插件的来源。"
-                             + ("打开新工作台后，当前工程和内存中的采样将被替换。"
-                                if parent.runtime else ""), "warning")
-            warning.setWordWrap(True)
-            layout.addWidget(warning)
-        else:
-            empty = "请先安装 Designer 工程设计器" if designer else "暂无可用插件"
-            layout.addWidget(_label(empty if can_install else "当前权限下没有可用插件", "heading"))
-        frozen = getattr(sys, "frozen", False)
-        self.installer = parent.installer if frozen and can_install else None
-        if not can_install:
-            hint = "本次会话不允许安装插件或编辑工程。仅列出符合当前权限的插件。"
-        elif self.installer:
-            hint = "可添加与安装程序同一次构建的离线插件。移除插件请重新运行安装程序。"
-        elif frozen:
-            hint = "关闭 VVPulse，重新运行安装程序，在自定义安装中增减插件。"
-        else:
-            hint = "在源码根目录使用 Studio 的 Python 环境，按需安装并重启。"
-        if not self.providers or (frozen and not designer) or not can_install:
-            note = _label(hint, "note")
-            note.setWordWrap(True)
-            layout.addWidget(note)
-        if can_install and not frozen and not self.providers:
-            layout.addWidget(_commands(("designer",) if designer else PLUGIN_USES))
-        actions = _row()
-        if self.installer:
-            actions.addWidget(_button("添加离线插件…", self.add_component))
-        elif can_install and not frozen and self.providers and not designer:
-            actions.addWidget(_button("安装说明", self.install_help))
-        self.help_button = _button("插件帮助" if self.providers else "帮助", self.context_help)
-        self.help_button.setAutoDefault(False)
-        self.help_button.setShortcut(QKeySequence("F1"))
-        self.help_button.setToolTip("查看所选插件的离线帮助 · F1")
-        actions.addWidget(self.help_button)
-        actions.addStretch()
-        actions.addWidget(_button("关闭", self.reject))
-        if self.providers:
-            actions.addWidget(_button("信任并打开", self.accept, "primary"))
-        layout.addLayout(actions)
-
-    def context_help(self):
-        index = self.choices.currentRow() if self.providers else -1
-        key = self.providers[index].id if index >= 0 else "studio"
-        self.parentWidget().show_help(key, self)
-
-    def install_help(self):
-        help_box = QDialog(self)
-        help_box.setObjectName("plugins")
-        help_box.setWindowTitle("安装可选插件")
-        layout = QVBoxLayout(help_box)
-        layout.addWidget(_label("在源码根目录使用 Studio 的 Python 环境，按需安装并重启。", "note"))
-        layout.addWidget(_commands(PLUGIN_USES))
-        layout.addWidget(_button("关闭", help_box.reject), 0, Qt.AlignRight)
-        help_box.exec()
-        help_box.deleteLater()
-
-    def confirm_component(self, name):
-        if not self.access.permits("install"):
-            return self.access.audit("install")
-        buttons = QMessageBox.Yes | QMessageBox.No
-        confirmed = QMessageBox.question(
-            self, "确认添加插件",
-            f"{name.title()} 已通过本次构建的文件校验。\n"
-            "是否添加到当前安装目录？重启后可在插件中心手动打开。",
-            buttons, QMessageBox.No,
-        ) == QMessageBox.Yes
-        return self.access.audit("install", cancelled=not confirmed)
-
-    def add_component(self):
-        if not self.access.permits("install"):
-            self.access.audit("install")
-            return
-        if self.installer is None:
-            return
-        path, _ = QFileDialog.getOpenFileName(
-            self, "添加离线插件", "", "VVPulse 离线插件 (*.vvpplugin)"
-        )
-        if not path:
-            return
-        if not self.access.permits("install"):
-            self.access.audit("install")
-            return
-        try:
-            name = self.installer.add(Path(path), self.confirm_component)
-        except (OSError, ValueError) as exc:
-            box = QMessageBox(QMessageBox.Warning, "无法添加插件", "", parent=self)
-            box.setTextFormat(Qt.PlainText)
-            box.setText(str(exc))
-            box.exec()
-            box.deleteLater()
-            return
-        if name:
-            QMessageBox.information(self, "插件已添加", f"{name.title()} 将在重启 VVPulse 后可用。")
-
-
-class _ProjectName(QLabel):
-    def resizeEvent(self, event):
-        self.setText(self.fontMetrics().elidedText(self.full_name, Qt.ElideRight, self.width()))
-        super().resizeEvent(event)
-
-    def display(self, name):
-        self.full_name = name
-        self.setToolTip(escape(name))
-        self.setText(self.fontMetrics().elidedText(name, Qt.ElideRight, self.width()))
 
 
 class _PluginHelp(QObject):
@@ -425,80 +117,351 @@ class _PluginHelp(QObject):
 
 class MainWindow(QMainWindow):
     def __init__(self, runtime=None, providers=None, *, installer=None, access="engineering",
-                 capabilities=None):
+                 capabilities=None, settings=None, session=None):
         super().__init__()
-        self.access = AccessSession(access, capabilities=capabilities)
+        self.diagnostics = SessionMetrics()
+        self.access = AccessSession(access, capabilities=capabilities, session=session)
+        load_disabled(self.access, settings)
+        self.settings = settings
         self.installer = installer
         self.setObjectName("studio")
-        self.setStyleSheet(STYLE)
         self.setWindowTitle("VVPulse Studio")
         self.setWindowIcon(QIcon(logo(96)))
-        self.resize(1200, 760)
-        self.setMinimumSize(830, 500)
+        self.setMinimumSize(650, 420)
+        self.resize(1230, 770)
+        self.setDockNestingEnabled(True)
         self.discovery_error = ""
         self.help_dialog = None
         try:
-            available = () if access == "view" else tuple(
+            available = () if self.access.mode == "view" else tuple(
                 sdk.discover() if providers is None else providers)
         except sdk.PluginError as exc:
             available = ()
             self.discovery_error = str(exc)
+            self.diagnostics.warnings += 1
         self._capabilities = sdk.CapabilitySession(self.access, available)
         self.destroyed.connect(self._capabilities.close)
         self._plugin_stack = []
         self.runtime = None
         self.node_id = None
-        body = QWidget()
-        self.setCentralWidget(body)
-        self.layout_body = QVBoxLayout(body)
-        self.layout_body.setSpacing(0)
-        self.layout_body.setContentsMargins(0, 0, 0, 0)
-        self.layout_body.addWidget(self._header())
-        self.content = self._welcome()
-        self.layout_body.addWidget(self.content, 1)
+        self.actions_by_id = {}
+        self.preferences = StudioSettings(self)
+        self.files = ProjectController(self)
+        self.node_dock = Pane("设备导航", "devicesDock", "devices", self)
+        self.signal_dock = Pane("节点信号", "signalsDock", "scope", self)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.node_dock)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.signal_dock)
+        self.layouts = WorkspaceLayouts(self, [self.node_dock, self.signal_dock])
+        self._actions()
+        self.preferences.register_actions()
+        self._header()
+        self._status()
+        self.home = Welcome(self.actions_by_id, self.open_project)
+        self.new_button = self.home.new_button
+        self.start_button = self.home.start_button
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.home)
+        self.setCentralWidget(self.pages)
+        self.content = self.home
+        self.layouts.changed.connect(self._layout_changed)
+        for dock in self.layouts.docks:
+            dock.topLevelChanged.connect(self._layout_changed)
+            dock.visibilityChanged.connect(self._layout_changed)
+        QApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
+        self.apply_preferences()
         if runtime is not None:
             self.set_runtime(runtime)
-        self._access_state()
+        self._project_updated()
+        if self.layouts.problem:
+            self.statusBar().showMessage(self.layouts.problem, 6000)
+
+    def _action(self, key, text, callback, shortcut="", checkable=False):
+        action = QAction(text, self)
+        action.setObjectName(key)
+        action.setCheckable(checkable)
+        if shortcut:
+            action.setShortcut(QKeySequence(shortcut))
+        if checkable:
+            action.triggered.connect(callback)
+        else:
+            action.triggered.connect(lambda checked=False: callback())
+        self.addAction(action)
+        self.actions_by_id[key] = action
+        return action
+
+    def _actions(self):
+        a = self._action
+        a("project.new", "新建工程…", self._new_project, QKeySequence.New)
+        a("project.open", "打开工程…", self.open_project, QKeySequence.Open)
+        a("project.edit", "编辑设备图…", self.files.edit, "Ctrl+E")
+        a("project.save", "保存工程", self.files.save, QKeySequence.Save)
+        a("project.save_as", "工程另存为…", self.files.save_as, "Ctrl+Shift+S")
+        a("project.manage", "工程管理…", self.files.manage, "Ctrl+Shift+M")
+        a("project.import", "导入 VVPhmi 工程…", self.files.import_legacy)
+        a("project.restore", "恢复草稿…", self.files.restore)
+        a("project.clear_recent", "清空最近工程记录", self.files.clear_recent)
+        a("project.close", "关闭工程，返回首页", self.files.close_project, "Ctrl+W")
+        a("studio.quit", "退出工作台", self.close, "Ctrl+Q")
+        a("view.zoom_in", "放大", lambda: self.diagram.zoom(1.2), "Ctrl+=")
+        a("view.zoom_out", "缩小", lambda: self.diagram.zoom(1 / 1.2), "Ctrl+-")
+        a("view.fit", "适应画面", lambda: self.diagram.fit(), "Ctrl+0")
+        a("view.nodes", "设备导航", self.node_dock.setVisible, "Ctrl+1", True)
+        a("view.signals", "节点信号", self.signal_dock.setVisible, "Ctrl+2", True)
+        a("view.search", "查找设备或信号", self._search, "Ctrl+F")
+        a("view.focus", "专注模式", self.layouts.set_focus, "F10", True)
+        a("view.fullscreen", "全屏", self.layouts.set_fullscreen, "F11", True)
+        a("view.save_layout", "保存当前布局…", self.layouts.prompt_save)
+        a("view.layouts", "应用或移除布局…", self.layouts.manage)
+        a("view.reset_layout", "重置面板布局", self.layouts.reset)
+        a("view.recall", "找回浮动面板", lambda: self.layouts.recover(force=True))
+        a("studio.plugins", "插件中心…", self.open_plugins, "Ctrl+Shift+E")
+        a("studio.access", "会话权限…", self.permissions)
+        a("studio.accounts", "用户与角色…", self.preferences.show_accounts)
+        a("studio.diagnostics", "工作台诊断…", self.show_diagnostics)
+        a("studio.preferences", "工作台设置…", self.preferences.show_settings, "Ctrl+,")
+        a("studio.commands", "查找命令…", self.preferences.show_commands, "Ctrl+Shift+P")
+        a("studio.help", "离线帮助中心", self.show_help, "F1")
+
+    def _fill(self, menu, keys):
+        for key in keys.split():
+            if key == "|":
+                menu.addSeparator()
+            else:
+                menu.addAction(self.actions_by_id[key])
 
     def _header(self):
-        bar = QWidget()
-        bar.setObjectName("bar")
-        bar.setFixedHeight(66)
-        row = _row(bar, 22)
-        mark = _label()
-        mark.setPixmap(logo(40, light=True))
-        row.addWidget(mark)
-        row.addWidget(_label("VVPulse", "wordmark"))
-        row.addWidget(_label("STUDIO   2.0", "tag"))
-        self.project_name = _ProjectName()
-        self.project_name.setObjectName("tag")
-        self.project_name.setTextFormat(Qt.PlainText)
-        self.project_name.display("")
-        self.project_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        row.addSpacing(12)
-        row.addWidget(self.project_name, 1)
+        actions = self.actions_by_id
+        menu = self.menuBar()
+        menu.setNativeMenuBar(False)
+        self.project_menu = menu.addMenu("工程(&F)")
+        self._fill(self.project_menu, "project.new project.open")
+        self.recent_menu = self.project_menu.addMenu("最近工程")
+        self._fill(self.project_menu, "project.manage project.restore project.import | project.edit project.save "
+                   "project.save_as | project.close studio.quit")
+        self.view_menu = menu.addMenu("视图(&V)")
+        self._fill(self.view_menu, "view.nodes view.signals view.search | view.zoom_in "
+                   "view.zoom_out view.fit | view.focus view.fullscreen | view.save_layout "
+                   "view.layouts view.recall view.reset_layout")
+        self.tools_menu = menu.addMenu("工具(&T)")
+        self._fill(self.tools_menu, "studio.commands studio.plugins studio.diagnostics | "
+                   "studio.access studio.accounts studio.preferences")
+        self.help_menu = menu.addMenu("帮助(&H)")
+        self._fill(self.help_menu, "studio.help")
+
+        self._brand_corner = brand = QWidget(menu)
+        left = row(brand, 7, (12, 0, 16, 0))
+        self.mark = _label()
+        left.addWidget(self.mark)
+        self.brand = _label("VVPulse Studio", "brand")
+        left.addWidget(self.brand)
+        menu.setCornerWidget(brand, Qt.TopLeftCorner)
+        self._shortcut_corner = shortcuts = QWidget(menu)
+        tools = row(shortcuts, 4, (0, 0, 10, 0))
+        self.command_button = ActionButton(actions["studio.commands"], "查找命令", "search", "search")
+        tools.addWidget(self.command_button)
+        tools.addWidget(ActionButton(actions["studio.preferences"], symbol="settings", style="icon"))
+        self.help_button = ActionButton(actions["studio.help"], symbol="help", style="icon")
+        tools.addWidget(self.help_button)
+        menu.setCornerWidget(shortcuts, Qt.TopRightCorner)
+
+        self.project_strip = QToolBar("工程", self)
+        self.project_strip.setObjectName("projectStrip")
+        self.project_strip.setMovable(False)
+        self.project_strip.setFloatable(False)
+        self.addToolBar(self.project_strip)
+        body = QWidget()
+        body.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        bar = row(body, 6, (12, 0, 10, 0))
+        self.file_icon = _label()
+        bar.addWidget(self.file_icon)
+        self.project_name = ElidedLabel("heading")
+        bar.addWidget(self.project_name, 1)
+        self.unsaved = _label("未保存", "status")
+        bar.addWidget(self.unsaved)
+        self.open_button = ActionButton(actions["project.open"], "打开", "open")
+        self.save_button = ActionButton(actions["project.save"], "保存", "save")
+        self.edit_button = ActionButton(actions["project.edit"], "编辑设备图", "edit")
+        self.manage_button = ActionButton(actions["project.manage"], "工程管理", "devices")
+        self.plugins_button = ActionButton(actions["studio.plugins"], "插件中心", "plugins")
+        for button in (self.open_button, self.save_button, self.edit_button,
+                       self.manage_button, self.plugins_button):
+            bar.addWidget(button)
+        self.project_strip.addWidget(body)
+        self.project_strip.hide()
+
+    def _status(self):
+        bar = self.statusBar()
         self.mode = _label("", "mode")
-        self.mode.hide()
-        row.addWidget(self.mode, 0, Qt.AlignVCenter)
-        self.open_button = _button("打开工程", self.open_project, "dark", "open")
-        self.open_button.setShortcut(QKeySequence.Open)
-        self.open_button.setToolTip(QKeySequence(QKeySequence.Open).toString(QKeySequence.NativeText))
-        row.addWidget(self.open_button)
-        self.plugins_button = _button("插件中心", self.open_plugins, "dark", "plugins")
-        row.addWidget(self.plugins_button)
-        self.access_button = _button("权限", self.permissions, "dark")
-        row.addWidget(self.access_button)
-        self.help_button = _button("帮助", lambda: self.show_help(), "dark")
-        self.help_button.setShortcut(QKeySequence("F1"))
-        self.help_button.setToolTip("离线帮助中心 · F1")
-        row.addWidget(self.help_button)
-        return bar
+        self.info = ElidedLabel("note")
+        self.info.setMinimumHeight(24)
+        self.window_count = ActionButton(self.actions_by_id["view.recall"], style="tiny")
+        self.access_button = ActionButton(self.actions_by_id["studio.access"], style="tiny")
+        bar.addWidget(self.mode)
+        bar.addWidget(self.info, 1)
+        bar.addPermanentWidget(self.window_count)
+        bar.addPermanentWidget(self.access_button)
+
+    def createPopupMenu(self):
+        if self.runtime is None:
+            return None
+        menu = QMenu(self)
+        self._fill(menu, "view.nodes view.signals | view.recall view.reset_layout")
+        return menu
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self.diagnostics.painted()
+
+    def show_diagnostics(self):
+        from .diagnostics_ui import DiagnosticsDialog
+        dialog = DiagnosticsDialog(self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "command_button"):
+            self._resize_header()
+        if hasattr(self, "layouts"):
+            self.layouts.resize_default(event.oldSize().width())
+
+    def _resize_header(self):
+        small = self.width() < 840
+        tiny = self.width() < 760
+        key = self.actions_by_id["studio.commands"].shortcut().toString(QKeySequence.NativeText)
+        signature = (small, tiny, key, self.compact)
+        if getattr(self, "_header_size", None) == signature:
+            return
+        self._header_size = signature
+        self.brand.setText("VVPulse" if small else "VVPulse Studio")
+        self.command_button.caption = "" if tiny else "查找命令" + (f"       {key}" if key and not small else "")
+        self.command_button.sync()
+        for corner in (self._shortcut_corner, self._brand_corner):
+            corner.setFixedSize(corner.sizeHint().width(), self.menuBar().height())
+        # Recompute reserved space immediately at the compact breakpoint.
+        self.menuBar().setCornerWidget(self._brand_corner, Qt.TopLeftCorner)
+        self.menuBar().setCornerWidget(self._shortcut_corner, Qt.TopRightCorner)
+        for button, full, short in ((self.open_button, "打开", ""), (self.save_button, "保存", ""),
+                                    (self.edit_button, "编辑设备图", "编辑"),
+                                    (self.manage_button, "工程管理", "管理")):
+            button.caption = short if small else full
+            button.sync()
+
+    def _system_changed(self):
+        if self.preferences.theme == "system":
+            self.apply_preferences()
+
+    def apply_preferences(self):
+        t = self.theme = current_theme(self.preferences.theme)
+        self.compact = self.preferences.density == "compact"
+        self.setAnimated(not self.preferences.reduce_motion)
+        self._sheet = surface(t, self.compact)
+        self.setStyleSheet(f"""
+            QMainWindow#studio {{ background: {t.paper}; }}
+            QMainWindow#studio::separator {{ width: 3px; height: 3px; background: {t.line}; }}
+            QMainWindow#studio::separator:hover {{ background: {t.focus}; }}
+            QMainWindow#studio QTabBar::tab {{ background: {t.paper}; color: {t.text}; padding: 6px; }}
+            QMainWindow#studio QTabBar::tab:selected {{ background: {t.selected}; color: {t.accent}; }}
+        """)
+        self.menuBar().setFixedHeight(40 if self.compact else 48)
+        self.menuBar().setStyleSheet(self._sheet + f"""
+            QMenuBar {{ background: {t.paper}; }}
+            QMenuBar::item {{ padding: {11 if self.compact else 14}px 7px; }}
+        """)
+        self.project_strip.setStyleSheet(self._sheet + f"""
+            QToolBar#projectStrip {{ background: {t.paper}; border-top: 1px solid {t.line};
+                border-bottom: 1px solid {t.line}; padding: 3px 0; }}
+        """)
+        self.statusBar().setStyleSheet(self._sheet)
+        self.home.setStyleSheet(self._sheet)
+        self.home.set_theme(t, self.compact)
+        for widget in (self.menuBar(), self.project_strip, self.statusBar(), self.home):
+            sync_buttons(widget, t)
+        for dock in self.layouts.docks:
+            dock.theme = t
+            dock.setStyleSheet(self._sheet)
+            dock.update_icons()
+        self.mark.setPixmap(logo(30, light=t.dark))
+        self.file_icon.setPixmap(icon("file", t.accent).pixmap(18, 18))
+        if self.runtime:
+            self._theme_workspace()
+        self._resize_header()
+
+    def _theme_workspace(self):
+        self.content.setStyleSheet(self._sheet)
+        sync_buttons(self.content, self.theme)
+        self.diagram.set_theme(self.theme)
+        for view in (self.navigation.view, self.signals_view):
+            delegate = view.itemDelegate()
+            delegate.theme, delegate.compact = self.theme, self.compact
+            view.doItemsLayout()
+            view.viewport().update()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and event.modifiers() == Qt.NoModifier:
+            if self.layouts.focus:
+                self.layouts.set_focus(False)
+                return
+            if self.isFullScreen():
+                self.layouts.set_fullscreen(False)
+                return
+        super().keyPressEvent(event)
+
+    def _search(self):
+        self.layouts.set_focus(False)
+        self.node_dock.show()
+        self.node_dock.raise_()
+        self.navigation.search.setFocus()
+        self.navigation.search.selectAll()
+
+    def _layout_changed(self):
+        enabled = self.runtime is not None
+        focus = self.layouts.focus
+        self.project_strip.setVisible(enabled and not focus)
+        actions = self.actions_by_id
+        actions["view.focus"].setChecked(focus)
+        actions["view.fullscreen"].setChecked(self.isFullScreen())
+        for key, dock in zip(("view.nodes", "view.signals"), self.layouts.docks):
+            actions[key].setEnabled(enabled and not focus)
+            actions[key].setChecked(enabled and not dock.isHidden())
+        count = len(self.layouts.floating())
+        actions["view.recall"].setEnabled(enabled and count > 0)
+        actions["view.save_layout"].setEnabled(enabled and not focus)
+        actions["view.layouts"].setEnabled(enabled and bool(self.layouts.named))
+        self.window_count.caption = f"浮动面板 {count}  ·  找回"
+        self.window_count.sync()
+        self.window_count.setVisible(bool(count))
+        if enabled:
+            if focus:
+                self.content.hint.display("专注模式    ·    按 Esc 恢复面板")
+            else:
+                self.content.hint.display("滚轮缩放    ·    拖动平移    ·    点击设备查看节点信号")
 
     @property
     def providers(self):
+        return tuple(p for p in self.discovered_providers if self.access.plugin_enabled(p.id))
+
+    @property
+    def discovered_providers(self):
         return self._capabilities.providers
 
+    def plugin_changed(self, plugin_id):
+        self._capabilities.revoke(plugin_id)
+        if self.help_dialog is not None:
+            self.help_dialog.close()
+        self._project_updated()
+
     def closeEvent(self, event):
+        if not self.access.active:
+            self._capabilities.close()
+            event.accept()
+            return
+        if not self.files.maybe_save():
+            event.ignore()
+            return
+        self.layouts.persist()
         super().closeEvent(event)
         if event.isAccepted():
             self._capabilities.close()
@@ -529,37 +492,15 @@ class MainWindow(QMainWindow):
             owner.finished.connect(dialog.close)
         dialog.open()
 
-    def _welcome(self):
-        canvas = Canvas()
-        layout = QVBoxLayout(canvas)
-        layout.setSpacing(16)
-        layout.addStretch()
-        mark = _label()
-        mark.setPixmap(logo(84))
-        layout.addWidget(mark, 0, Qt.AlignCenter)
-        layout.addWidget(_label("打开你的工作台", "title"), 0, Qt.AlignCenter)
-        layout.addWidget(_label("打开工程查看连接图，点击节点查看对应信号。", "note"), 0, Qt.AlignCenter)
-        layout.addSpacing(4)
-        buttons = _row()
-        buttons.addStretch()
-        buttons.addWidget(_button("打开工程", self.open_project, "primary", "open"))
-        self.new_button = _button("新建工程", lambda: self.open_plugins(designer=True), "", "plus")
-        self.new_button.setShortcut(QKeySequence.New)
-        self.new_button.setToolTip("使用 Designer 插件新建空白工程")
-        buttons.addWidget(self.new_button)
-        self.start_button = _button("从插件开始", self.open_plugins, "", "plugins")
-        buttons.addWidget(self.start_button)
-        buttons.addStretch()
-        layout.addLayout(buttons)
-        layout.addStretch()
-        return canvas
+    def _new_project(self):
+        # Older directly injected providers only support the original open dialog.
+        if not any(type(p) is sdk.Plugin and p.id == "designer" for p in self.providers):
+            self.open_plugins(designer=True)
+        else:
+            self.files.new()
 
     def _access_state(self):
-        self.access_button.setText("权限 · " + ACCESS[self.access.mode])
-        self.plugins_button.setVisible(self.access.mode != "view")
-        if self.runtime is None:
-            self.new_button.setVisible(self.access.permits("new"))
-            self.start_button.setVisible(self.access.mode != "view")
+        self.files.refresh()
 
     def permissions(self):
         dialog = _Permissions(self)
@@ -567,141 +508,152 @@ class MainWindow(QMainWindow):
         self._access_state()
         dialog.deleteLater()
 
-    def _workspace(self, runtime):
-        widget = QWidget()
-        row = _row(widget, gap=0)
-        left = QVBoxLayout()
-        left.setSpacing(0)
-        row.addLayout(left, 1)
-        self.diagram = Diagram(runtime)
-        self.diagram.node_clicked.connect(self.select_node)
-        bar = QWidget()
-        bar.setObjectName("toolbar")
-        bar.setFixedHeight(56)
-        tools = _row(bar, 16, 6)
-        tools.addWidget(_label("连接图", "heading"))
-        nodes = runtime.project.nodes
-        links = runtime.project.links
-        tools.addWidget(_label(f"  {len(nodes)} 节点  ·  {len(links)} 连线", "note"))
-        tools.addStretch()
-        for symbol, name, action in [
-            ("minus", "缩小", lambda: self.diagram.zoom(1 / 1.2)),
-            ("plus", "放大", lambda: self.diagram.zoom(1.2)),
-            ("fit", "适应画面", self.diagram.fit),
-        ]:
-            button = _button("" if symbol != "fit" else name, action, "small", symbol)
-            button.setToolTip(name)
-            button.setAccessibleName(name)
-            tools.addWidget(button)
-            if symbol == "minus":
-                percent = _label("100%", "note")
-                percent.setFixedWidth(45)
-                percent.setAlignment(Qt.AlignCenter)
-                tools.addWidget(percent)
-                self.diagram.zoom_changed.connect(lambda zoom: percent.setText(f"{zoom}%"))
-        left.addWidget(bar)
-        left.addWidget(self.diagram, 1)
-        hint = "滚轮缩放    ·    拖动空白处平移    ·    点击节点查看信号" if nodes else "该工程没有节点"
-        legend = _label(hint, "note")
-        legend.setContentsMargins(16, 9, 10, 9)
-        left.addWidget(legend)
-        rail = QFrame()
-        rail.setObjectName("rail")
-        rail.setFixedWidth(364)
-        row.addWidget(rail)
-        details = QVBoxLayout(rail)
-        details.setContentsMargins(20, 18, 16, 8)
-        details.setSpacing(12)
-        heading = _row()
-        symbol = _label()
-        symbol.setPixmap(icon("scope", "#00857a").pixmap(22, 22))
-        heading.addWidget(symbol)
-        heading.addWidget(_label("节点数据", "heading"))
-        heading.addStretch()
-        heading.addWidget(_label("质量  /  采样时间", "note"))
-        details.addLayout(heading)
-        self.selector = QComboBox()
-        self.selector.setAccessibleName("选择节点")
-        self.selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.node_indices = {}
-        for index, node in enumerate(nodes):
-            self.node_indices[node.id] = index
-            self.selector.addItem(node.name, node.id)
-        self.selector.currentIndexChanged.connect(
-            lambda index: self.select_node(self.selector.itemData(index)) if index >= 0 else None)
-        self.selector.setEnabled(bool(nodes))
-        details.addWidget(self.selector)
-        self.details = _label("无可用节点", "note")
-        self.details.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        details.addWidget(self.details)
-        self.model = SignalList(runtime, rail)
-        self.signals_view = QListView()
-        self.signals_view.setObjectName("signals")
-        self.signals_view.setModel(self.model)
-        self.signals_view.setItemDelegate(_SignalDelegate(self.signals_view))
-        self.signals_view.setSelectionMode(QListView.NoSelection)
-        self.signals_view.setUniformItemSizes(True)
-        self.signals_view.setVerticalScrollMode(QListView.ScrollPerPixel)
-        details.addWidget(self.signals_view, 1)
-        return widget
+    def _project_updated(self):
+        enabled = self.runtime is not None
+        actions = self.actions_by_id
+        title = "VVPulse Studio"
+        self.unsaved.setVisible(self.files.dirty)
+        if enabled:
+            data = self.runtime.project
+            name = data.name
+            self.project_name.display(name)
+            title = ("* " if self.files.dirty else "") + name + " · " + title
+            self.mode.setText(MODES[self.runtime.mode])
+            summary = f"{len(data.nodes)} 设备   ·   {len(data.links)} 连线   ·   {len(data.signals)} 信号"
+            self.info.display(f"{summary}      {self.files.status}")
+        else:
+            self.project_name.display("")
+            self.mode.setText("首页")
+            self.info.display("准备就绪" if not self.discovery_error else "插件发现异常，请查看插件中心")
+        self.setWindowTitle(title)
+        can_new = self.access.permits("new") and self.files.allowed("edit")
+        can_open_plugins = self.access.mode != "view"
+        self.new_button.setVisible(can_new)
+        self.plugins_button.setVisible(can_open_plugins)
+        self.start_button.setVisible(can_open_plugins)
+        self.edit_button.setVisible(self.files.can_edit)
+        self.save_button.setVisible(self.files.can_write)
+        self.access_button.caption = f"权限  ·  {self.access.role_title} / {ACCESS[self.access.mode]}"
+        self.access_button.sync()
+        actions["studio.plugins"].setEnabled(can_open_plugins)
+        actions["project.new"].setEnabled(can_new)
+        actions["project.import"].setEnabled(self.files.allowed("import"))
+        actions["project.edit"].setEnabled(self.files.can_edit)
+        actions["project.save"].setEnabled(self.files.can_write)
+        actions["project.save_as"].setEnabled(self.files.can_write)
+        actions["project.close"].setEnabled(enabled)
+        for key in ("zoom_in", "zoom_out", "fit", "focus", "reset_layout", "search"):
+            actions["view." + key].setEnabled(enabled)
+        paths, recoveries = self.files.recent(), self.files.recovery_count
+        actions["project.restore"].setEnabled(bool(recoveries))
+        actions["project.clear_recent"].setEnabled(bool(paths))
+        self.home.update_recent(paths, recoveries, allowed=self.files.allowed("recent"),
+                                remember=self.preferences.remember_recent)
+        self.recent_menu.clear()
+        self.recent_menu.setEnabled(bool(paths))
+        for path in paths:
+            text = self.fontMetrics().elidedText(path, Qt.ElideMiddle, 460)
+            action = self.recent_menu.addAction(text.replace("&", "&&"))
+            action.triggered.connect(lambda checked=False, value=path: self.open_project(value))
+        self.recent_menu.addSeparator()
+        self.recent_menu.addAction(actions["project.clear_recent"])
+        self._layout_changed()
+
+    def open_project(self, path=None):
+        return self.files.open(path)
 
     def set_runtime(self, runtime):
-        if not isinstance(runtime, Runtime):
-            raise ProjectError("工作台需要有效的 Runtime 数据源")
-        workspace = self._workspace(runtime)
+        return self.files.adopt(runtime)
+
+    def _display_runtime(self, runtime, *, same_snapshot=False):
+        """Commit a controller-approved change, retaining docks and layout."""
         old = self.content
-        self.layout_body.replaceWidget(old, workspace)
-        old.hide()
-        old.deleteLater()
-        self.content = workspace
-        self.runtime = runtime
-        self.node_id = None
-        self.project_name.display(runtime.project.name)
-        self.mode.setText(MODES[runtime.mode])
-        self.mode.show()
-        self.setWindowTitle(f"{runtime.project.name} · VVPulse Studio")
-        if runtime.project.nodes:
-            self.select_node(runtime.project.nodes[0].id)
+        previous = self.node_id if self.runtime and runtime and self.runtime.project == runtime.project else None
+        if runtime is None:
+            self.layouts.activate(False)
+            self.runtime = self.node_id = None
+            self.content = self.home
+            self.pages.setCurrentWidget(self.home)
+            self.node_indices = {}
+            self.diagram = self.navigation = self.signals = None
+            self.selector = self.model = self.signals_view = self.details = None
+            for dock in self.layouts.docks:
+                if dock.widget():
+                    dock.widget().deleteLater()
+                    dock.setWidget(None)
+        else:
+            page = MapPage(runtime, self.actions_by_id)
+            navigation = Navigation(runtime)
+            signals = Signals(runtime, navigation.model)
+            self.runtime, self.node_id = runtime, None
+            self.content = page
+            self.pages.addWidget(page)
+            self.pages.setCurrentWidget(page)
+            self.diagram = page.diagram
+            self.navigation = navigation
+            self.signals = signals
+            self.selector = signals.selector
+            self.model = signals.model
+            self.signals_view = signals.view
+            self.details = signals.details
+            self.node_indices = {node.id: i for i, node in enumerate(runtime.project.nodes)}
+            for dock, pane in zip(self.layouts.docks, (navigation, signals)):
+                if dock.widget():
+                    dock.widget().deleteLater()
+                dock.setWidget(pane)
+                pane.show()
+            self.diagram.node_clicked.connect(self.select_node)
+            self.navigation.selected.connect(self.select_node)
+            self.selector.currentIndexChanged.connect(self._choose)
+            self._theme_workspace()
+            self.layouts.activate(True)
+            if runtime.project.nodes:
+                self.select_node(previous or runtime.project.nodes[0].id)
+        if old is not self.home:
+            self.pages.removeWidget(old)
+            old.deleteLater()
+
+    def _choose(self, index):
+        if index >= 0 and self.sender() is self.selector:
+            self.select_node(self.selector.itemData(index))
 
     def select_node(self, node_id):
         if self.runtime is None or node_id not in self.node_indices:
             raise ProjectError(f"找不到节点 {node_id!r}")
         if self.node_id == node_id:
             return
+        start = perf_counter_ns()
         self.node_id = node_id
-        self.selector.setCurrentIndex(self.node_indices[node_id])
+        index = self.node_indices[node_id]
         self.diagram.select(node_id)
-        self.model.select(node_id)
-        self.details.setText(f"{self.model.rowCount()} 个信号   ·   {node_id}")
-        self.details.setToolTip(escape(node_id))
-        self.signals_view.scrollToTop()
+        self.navigation.navigate(index)
+        self.signals.select(index, node_id)
+        self.diagnostics.last_node_selection_ns = perf_counter_ns() - start
 
     def apply_samples(self, samples):
         """Apply a batch on the UI thread. No polling, no project reload."""
-        if self.runtime is None:
-            raise ProjectError("请先打开工程")
-        changed = self.runtime.apply(samples)
-        self.diagram.refresh(changed)
-        self.model.refresh(changed)
+        start = perf_counter_ns()
+        try:
+            if self.runtime is None:
+                raise ProjectError("请先打开工程")
+            changed = self.runtime.apply(samples)
+            self.diagram.refresh(changed)
+            self.model.refresh(changed)
+        except Exception:
+            self.diagnostics.rejected_batches += 1
+            raise
+        self.diagnostics.batch(perf_counter_ns() - start, len(changed))
         return changed
 
     def _warning(self, title, error):
+        self.diagnostics.warnings += 1
         box = QMessageBox(self)
         box.setWindowTitle(title)
         box.setIcon(QMessageBox.Warning)
         box.setTextFormat(Qt.PlainText)
         box.setText(str(error))
         box.exec()
-
-    def open_project(self, path=None):
-        if not path:
-            path, _ = QFileDialog.getOpenFileName(
-                self, "打开工程", "", "VVPulse 工程 (*.vvp.json *.json);;所有文件 (*)")
-        if path:
-            try:
-                self.set_runtime(Runtime(Project.load(path)))
-            except (OSError, ProjectError) as exc:
-                self._warning("无法打开工程", exc)
+        box.deleteLater()
 
     @contextmanager
     def _plugin_context(self, provider):
@@ -753,7 +705,10 @@ class MainWindow(QMainWindow):
                 runtime = provider.open(self)
             if runtime is not None:
                 if self.access.permits("plugin", provider):
-                    self.set_runtime(runtime)
+                    if type(provider) is sdk.Plugin and provider.id == "designer":
+                        self.files.adopt(runtime, edited=True)
+                    else:
+                        self.set_runtime(runtime)
                 else:
                     self.access.audit("plugin", provider)
         except Exception as exc:
@@ -778,10 +733,6 @@ class MainWindow(QMainWindow):
 
 def run(path=None, *, installer=None, access="engineering", startup_warning="") -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    window = MainWindow(providers=[] if startup_warning else None, installer=installer, access=access)
-    window.show()
-    if startup_warning:
-        window._warning("离线插件已停用", startup_warning)
-    if path:
-        window.open_project(path)
-    return app.exec()
+    from .startup import launch
+    return launch(app, MainWindow, path=path, installer=installer, access=access,
+                  startup_warning=startup_warning)
