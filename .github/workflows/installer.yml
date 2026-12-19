@@ -59,7 +59,7 @@ jobs:
         run: '& $env:ISCC packaging/windows/VVPulse.iss'
       - name: Create offline plugin packages and SHA-256 checksums
         run: python -B packaging/windows/make_components.py
-      - name: Check install, dev1 upgrade, component changes and uninstall on this hosted runner only
+      - name: Check install, previous preview upgrades, component changes and uninstall on this hosted runner only
         shell: pwsh
         timeout-minutes: 8
         run: |
@@ -84,25 +84,31 @@ jobs:
             Invoke-PreviewProcess $exe (@('--check-components') + $components)
             $env:VVPULSE_BUILD_CHECK = '1'
             Invoke-PreviewProcess $exe @('--check-preview')
-            # Seed only the exact dev1 wheel metadata names. Exercise both a
+            # Seed only the known dev1 and dev2 wheel metadata names. Exercise both a
             # retained component and the ones removed by the same upgrade.
             $oldFiles = @('METADATA','WHEEL','RECORD','top_level.txt','entry_points.txt','licenses/LICENSE')
             foreach ($name in $components) {
-              $old = Join-Path $pluginDir "vvpulse_$name-2.0.0.dev1.dist-info"
-              [IO.Directory]::CreateDirectory((Join-Path $old 'licenses')) | Out-Null
-              foreach ($relative in $oldFiles) {
-                Set-Content -LiteralPath (Join-Path $old $relative) -Value 'dev1 fixture' -NoNewline
+              foreach ($version in @('dev1', 'dev2')) {
+                $old = Join-Path $pluginDir "vvpulse_$name-2.0.0.$version.dist-info"
+                [IO.Directory]::CreateDirectory((Join-Path $old 'licenses')) | Out-Null
+                foreach ($relative in $oldFiles) {
+                  Set-Content -LiteralPath (Join-Path $old $relative) -Value "$version fixture" -NoNewline
+                }
               }
             }
             $unknown = Join-Path $pluginDir 'vvpulse_simulation-2.0.0.dev1.dist-info/licenses/keep.txt'
             Set-Content -LiteralPath $unknown -Value 'Retain this upgrade fixture' -NoNewline
             Invoke-PreviewProcess $setup ($options + '/TYPE=custom' + '/COMPONENTS=studio,teaching')
             foreach ($name in $components) {
-              $old = Join-Path $pluginDir "vvpulse_$name-2.0.0.dev1.dist-info"
-              foreach ($relative in $oldFiles) {
-                if (Test-Path -LiteralPath (Join-Path $old $relative)) { throw "Stale dev1 file: $name/$relative" }
+              foreach ($version in @('dev1', 'dev2')) {
+                $old = Join-Path $pluginDir "vvpulse_$name-2.0.0.$version.dist-info"
+                foreach ($relative in $oldFiles) {
+                  if (Test-Path -LiteralPath (Join-Path $old $relative)) { throw "Stale $version file: $name/$relative" }
+                }
+                if (($name -ne 'simulation' -or $version -ne 'dev1') -and (Test-Path -LiteralPath $old)) {
+                  throw "Stale $version directory: $name"
+                }
               }
-              if ($name -ne 'simulation' -and (Test-Path -LiteralPath $old)) { throw "Stale dev1 directory: $name" }
             }
             if ((Get-Content -LiteralPath $unknown -Raw -ErrorAction Stop) -cne 'Retain this upgrade fixture') {
               throw 'Upgrade removed or changed an unrelated file'
@@ -136,8 +142,11 @@ jobs:
                       for root in (stage / 'components').iterdir()
                       for file in root.rglob('*') if file.is_file()}
           installer = ComponentInstaller(Path(sys.argv[1]).resolve(), manifest)
-          names = [installer.add(path, lambda name: True)
-                   for path in (stage / 'offline').glob('*.vvpplugin')]
+          collection, = stage.glob('VVPulse-*-offline-plugins.zip')
+          packages = installer.inspect_bundle(collection)
+          single, = (stage / 'offline').glob(f'*-{packages[0].name}.vvpplugin')
+          names = [installer.add(single, lambda name: True)]
+          names.extend(installer.add_selected(packages[1:], lambda package: True, allowed=lambda: True))
           assert sorted(names) == sorted(COMPONENT_IDS)
           '@ | python -B - $target
             if ($LASTEXITCODE -ne 0) { throw 'Offline component installation failed' }
@@ -181,6 +190,7 @@ jobs:
           path: |
             dist/windows/installer/VVPulse-*-win-x64-setup.exe
             dist/windows/offline/*.vvpplugin
+            dist/windows/VVPulse-*-offline-plugins.zip
             dist/windows/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7

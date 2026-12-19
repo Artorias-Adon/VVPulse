@@ -104,12 +104,13 @@ def write_removal_list(dest):
     deselected = []
     uninstall = []
     for name in PLUGINS:
-        # Pin dev1's exact wheel paths, independent of future wheel layouts.
-        previous = rf"{{app}}\user-plugins\vvpulse_{name}-2.0.0.dev1.dist-info"
-        for file in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", r"licenses\LICENSE"):
-            upgrade.append(f'Type: files; Name: "{previous}\\{file}"')
-        upgrade.append(f'Type: dirifempty; Name: "{previous}\\licenses"')
-        upgrade.append(f'Type: dirifempty; Name: "{previous}"')
+        # Pin the known older wheel paths independently of future wheel layouts.
+        for version in ("2.0.0.dev1", "2.0.0.dev2"):
+            previous = rf"{{app}}\user-plugins\vvpulse_{name}-{version}.dist-info"
+            for file in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", r"licenses\LICENSE"):
+                upgrade.append(f'Type: files; Name: "{previous}\\{file}"')
+            upgrade.append(f'Type: dirifempty; Name: "{previous}\\licenses"')
+            upgrade.append(f'Type: dirifempty; Name: "{previous}"')
         root = dest / name
         for file in sorted(root.rglob("*"), reverse=True):
             kind = "files" if file.is_file() else "dirifempty"

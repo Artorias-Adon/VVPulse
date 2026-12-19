@@ -12,6 +12,12 @@ class Recordings:
     title = "录制数据查看"
     description = "选择工程和长表 CSV，在设备连接图或数据表中按采样时间回放。"
 
+    @property
+    def panels(self):
+        from vvpulse.panel_api import PanelSpec
+        from .preview import SignalWatch
+        return {("watch", 1): PanelSpec("信号观察", SignalWatch)}
+
     def open(self, parent: object) -> Runtime | None:
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QFileDialog, QMessageBox

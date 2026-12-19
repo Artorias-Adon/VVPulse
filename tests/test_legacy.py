@@ -84,6 +84,19 @@ class LegacyTests(unittest.TestCase):
         self.assertNotIn("never-include", json.dumps(named.project.to_dict()))
         self.assertNotIn("PRIVATE", json.dumps(named.summary()))
 
+    def test_link_omissions_are_disjoint_and_preserve_direction(self):
+        data = sample()
+        data["diagram"]["links"].extend([
+            {"source": "left", "target": "left"},
+            {"source": "left", "target": "right"},
+            {"source": "right", "target": "left"},
+        ])
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        stats = convert(read_legacy(self.path)).summary()
+        self.assertEqual((stats["unresolved_links"], stats["same_device_links"],
+                          stats["duplicate_links"]), (1, 1, 1))
+        self.assertEqual((stats["links"], stats["skipped_links"]), (2, 3))
+
     def test_duplicates_and_mixed_hosts_are_never_guessed(self):
         for mode in ("same_name", "point", "id", "mix", "unknown", "multitarget"):
             data = sample()

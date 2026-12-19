@@ -315,6 +315,24 @@ class RequestTests(unittest.TestCase):
             callback()
         self.assertEqual(independent(), 3)
 
+    def test_reenabling_either_side_requires_fresh_consent(self):
+        target = plugin(provider(compile_graph=lambda: 3))
+        caller = plugin(provider("simulation"))
+        host = self.host(target, caller)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as prompt:
+            with host._plugin_context(caller):
+                handle = host.request_capability(*COMPILE)
+                for entry in (target, caller):
+                    self.assertTrue(host.access.set_plugin_enabled(entry.id, False))
+                    host.plugin_changed(entry.id)
+                    self.assertTrue(host.access.set_plugin_enabled(entry.id, True))
+                    host.plugin_changed(entry.id)
+                    with self.assertRaises(sdk.PluginError):
+                        handle()
+                    handle = host.request_capability(*COMPILE)
+                    self.assertEqual(handle(), 3)
+            self.assertEqual(prompt.call_count, 3)
+
     def test_nested_help_restores_caller_even_when_editor_fails(self):
         seen = []
 

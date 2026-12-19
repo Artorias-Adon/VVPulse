@@ -11,7 +11,7 @@ import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from tempfile import TemporaryDirectory, mkdtemp
+from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from . import __version__
@@ -235,6 +235,9 @@ class ComponentInstaller:
 
     def add_selected(self, packages, confirm, *, allowed):
         """No publication until the entire selection passes verification and consent."""
+        packages = tuple(packages)
+        if not allowed():
+            return ()
         names, payload = [], {}
         for package in packages:
             if type(package) is not ComponentPackage or package.name in names:
@@ -269,7 +272,7 @@ class ComponentInstaller:
             self._publish(names, stage)
 
     def _publish(self, names, stage: Path) -> None:
-        # Publish entry-point metadata last. Until then the new component is undiscoverable.
+        # Publish all package directories before their entry-point metadata.
         for name in names:
             self._check_target(name)
         created = False
@@ -281,7 +284,8 @@ class ComponentInstaller:
                 created = True
             except FileExistsError:
                 pass
-            for root in (root for name in names for root in _roots(name)):
+            roots = [_roots(name) for name in names]
+            for root in [package for package, _ in roots] + [info for _, info in roots]:
                 _plain(self.target, directory=True)
                 destination = self.target / root
                 if os.path.lexists(destination):
@@ -293,19 +297,33 @@ class ComponentInstaller:
         except (OSError, ValueError):
             # Remove only files we staged. Leave unrelated or replaced entries untouched.
             for destination, identity in reversed(published):
-                if not os.path.samestat(identity, _plain(destination, directory=True)):
+                try:
+                    _plain(self.target, directory=True)
+                    if not os.path.samestat(identity, _plain(destination, directory=True)):
+                        continue
+                except (OSError, ValueError):
                     continue
+                folders = {destination}
                 for key, before in staged.items():
                     if not key.startswith(destination.name + "/"):
                         continue
                     file = self.target / key
                     try:
+                        parent = file.parent
+                        while parent != destination:
+                            _plain(parent, directory=True)
+                            folders.add(parent)
+                            parent = parent.parent
                         current = _plain(file, directory=False)
                         if os.path.samestat(before, current) and before.st_mtime_ns == current.st_mtime_ns:
                             file.unlink()
                     except (OSError, ValueError):
                         continue
-                _prune(destination, staged)
+                for folder in sorted(folders, key=lambda path: len(path.parts), reverse=True):
+                    try:
+                        folder.rmdir()  # Only remove empty directories from the staged tree.
+                    except OSError:
+                        pass
             if created:
                 try:
                     self.target.rmdir()

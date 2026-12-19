@@ -107,12 +107,19 @@ def _diagram(diagram, devices, points):
         if not any(abs(x-a) < 194 and abs(y-b) < 100 for a, b in positions.values()):
             positions[device] = x, y
     links = {}
+    omitted = {"unresolved_links": 0, "same_device_links": 0, "duplicate_links": 0}
     for edge in edges:
         start = owners.get(_key(edge.get("source")))
         end = owners.get(_key(edge.get("target")))
-        if start and end and start != end:
+        if not start or not end:
+            omitted["unresolved_links"] += 1
+        elif start == end:
+            omitted["same_device_links"] += 1
+        elif (start, end) in links:
+            omitted["duplicate_links"] += 1
+        else:
             links[start, end] = Link(start, end)
-    return positions, tuple(links.values()), len(symbols) - len(owners), len(edges) - len(links)
+    return positions, tuple(links.values()), len(symbols) - len(owners), omitted
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,7 +168,7 @@ def convert(source: LegacySource, *, keep_names=False, keep_units=True) -> Migra
             signals.append(Signal(f"{identifier}.s{j}", identifier, title, unit))
     points = _unique_index(index)
     diagram = raw.get("diagram")
-    positions, links, skipped_nodes, skipped_links = _diagram(
+    positions, links, skipped_nodes, omitted = _diagram(
         diagram if diagram is not None else {}, devices, points)
     first_row = max((y for x, y in positions.values()), default=-160) + 160
     columns = min(12, max(1, math.ceil(math.sqrt(len(labels)))))
@@ -181,7 +188,8 @@ def convert(source: LegacySource, *, keep_names=False, keep_units=True) -> Migra
     return Migration(project, {
         "devices": len(nodes), "signals": len(signals), "links": len(links), "placed": len(positions),
         "duplicate_device_names": len(names) - len(devices), "duplicate_point_ids": len(index) - len(points),
-        "skipped_symbols": skipped_nodes, "skipped_links": skipped_links, "skipped_points": skipped,
+        "skipped_symbols": skipped_nodes, "skipped_links": sum(omitted.values()), **omitted,
+        "skipped_points": skipped,
         "omitted_units": lost_units, "skipped_members": source.skipped_members,
         "keep_names": keep_names, "keep_units": keep_units,
     })

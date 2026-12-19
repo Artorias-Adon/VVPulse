@@ -33,7 +33,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(project["license"], "GPL-3.0-or-later")
             self.assertEqual((source / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
-    def test_dev1_upgrade_only_removes_known_wheel_files_then_empty_directories(self):
+    def test_preview_upgrade_only_removes_known_wheel_files_then_empty_directories(self):
         manifest = (WINDOWS / "VVPulse.iss").read_text("utf-8")
         section = manifest.split("[InstallDelete]")[1].split("\n[")[0]
         self.assertIn("upgrade-components.iss", section)
@@ -44,11 +44,12 @@ class InstallerTests(unittest.TestCase):
             entries = (root / "upgrade-components.iss").read_text("ascii").splitlines()
         expected = []
         for name in COMPONENT_IDS:
-            folder = rf"{{app}}\user-plugins\vvpulse_{name}-2.0.0.dev1.dist-info"
-            for known in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", r"licenses\LICENSE"):
-                expected.append(f'Type: files; Name: "{folder}\\{known}"')
-            expected.append(f'Type: dirifempty; Name: "{folder}\\licenses"')
-            expected.append(f'Type: dirifempty; Name: "{folder}"')
+            for version in ("2.0.0.dev1", "2.0.0.dev2"):
+                folder = rf"{{app}}\user-plugins\vvpulse_{name}-{version}.dist-info"
+                for known in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", r"licenses\LICENSE"):
+                    expected.append(f'Type: files; Name: "{folder}\\{known}"')
+                expected.append(f'Type: dirifempty; Name: "{folder}\\licenses"')
+                expected.append(f'Type: dirifempty; Name: "{folder}"')
         # No Components predicate: stale metadata must disappear whether the
         # user keeps this plugin, removes it or adds it offline after upgrading.
         self.assertEqual(entries, expected)

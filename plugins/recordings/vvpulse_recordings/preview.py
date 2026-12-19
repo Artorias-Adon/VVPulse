@@ -64,6 +64,56 @@ def _label(text, style=""):
     return result
 
 
+class SignalWatch(QWidget):
+    """Observe one signal in the current workspace without loading another file."""
+
+    def __init__(self, parent, session):
+        super().__init__(parent)
+        self.setObjectName("surface")
+        self.session = session
+        self.signals = session.project.signals
+        self.selector = QComboBox()
+        self.selector.setAccessibleName("观察信号")
+        self.selector.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.selector.setMinimumContentsLength(12)
+        nodes = {node.id: node.name for node in session.project.nodes}
+        self.selector.addItems([f"{nodes[s.node]} · {s.name}  ({s.id})" for s in self.signals])
+        self.value = _label("", "hero")
+        self.details = _label("", "note")
+        layout = QVBoxLayout(self)
+        for widget in (self.selector, self.value, self.details):
+            layout.addWidget(widget)
+        layout.addStretch()
+        self.value.setWordWrap(True)
+        self.details.setWordWrap(True)
+        self.selector.setEnabled(bool(self.signals))
+        self.selector.currentIndexChanged.connect(self.refresh)
+        self.refresh()
+        session.subscribe(self.update_samples)
+
+    def refresh(self):
+        if self.session.active:
+            self.update_samples(self.session.snapshot(), reset=True)
+
+    def update_samples(self, samples, *, reset):
+        index = self.selector.currentIndex()
+        if index < 0:
+            self.value.setText("暂无信号")
+            self.details.clear()
+            return
+        signal = self.signals[index]
+        if not reset and signal.id not in samples:
+            return
+        sample = samples.get(signal.id)
+        if sample is None:
+            self.value.setText("未采样")
+            self.details.clear()
+        else:
+            self.value.setText(reading_text(sample.value, signal.unit))
+            self.details.setText(f"{_stamp(sample.timestamp_ns)}  ·  "
+                                 f"{SOURCE_TAGS.get(sample.quality, sample.quality)}")
+
+
 def _button(title, action, style="", help_text=None):
     button = QPushButton(title)
     button.setAutoDefault(False)

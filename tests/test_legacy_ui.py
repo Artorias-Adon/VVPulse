@@ -51,6 +51,7 @@ class LegacyUI(unittest.TestCase):
         dialog.keep_names.setChecked(True)
         dialog.keep_units.setChecked(False)
         self.assertIn("PRIVATE", dialog.preview.toPlainText())
+        self.assertIn("已取消保留单位", dialog.preview.toPlainText())
         self.assertNotIn("hidden", dialog.preview.toPlainText())
         self.assertEqual(dialog.migration.project.signals[0].unit, "")
         dialog.close()

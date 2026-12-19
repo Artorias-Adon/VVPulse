@@ -1,5 +1,7 @@
 # VVPulse
 
+当前源码为 **2.0.0.dev3 开发版**。下方公开下载仍为 dev2。新版可从[工程管理](docs/projects.md)保存工程、恢复草稿和检查插件需求，支持[本机账户](docs/accounts.md)与[旧工程迁移](docs/migration.md)。已有工程可在插件中心选择 Recordings，点击「信任并打开面板」观察单个信号。详见[开发版说明](docs/releases/2.0.0.dev3.md)。
+
 **在同一个离线实验里画电路、编辑控制器、看设备读数。** 修改目标电压或控制参数，复算后可直接比较两次响应。选中一个时刻，波形、探针和设备图会一起更新。
 
 [下载 Windows x64 开发预览版](https://github.com/Artorias-Adon/VVPulse/releases/tag/v2.0.0.dev2) · [发行说明](docs/releases/2.0.0.dev2.md) · [安装指南](docs/installation.md) · [闭环实验](docs/loop-studio.md)

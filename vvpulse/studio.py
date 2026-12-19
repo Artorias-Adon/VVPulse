@@ -25,6 +25,7 @@ from .workspace import (
     Welcome, label as _label, row, sync_buttons,
 )
 from .workspace_layouts import WorkspaceLayouts
+from .workspace_panels import WorkspacePanels
 from .workspace_theme import current_theme, surface
 
 MODES = {"offline": "离线", "live": "实时", "replay": "回放", "simulation": "仿真"}
@@ -152,6 +153,7 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.LeftDockWidgetArea, self.node_dock)
         self.addDockWidget(Qt.RightDockWidgetArea, self.signal_dock)
         self.layouts = WorkspaceLayouts(self, [self.node_dock, self.signal_dock])
+        self.panels = WorkspacePanels(self)
         self._actions()
         self.preferences.register_actions()
         self._header()
@@ -220,7 +222,8 @@ class MainWindow(QMainWindow):
         a("studio.diagnostics", "工作台诊断…", self.show_diagnostics)
         a("studio.preferences", "工作台设置…", self.preferences.show_settings, "Ctrl+,")
         a("studio.commands", "查找命令…", self.preferences.show_commands, "Ctrl+Shift+P")
-        a("studio.help", "离线帮助中心", self.show_help, "F1")
+        a("studio.help", "离线帮助中心",
+          lambda: self.show_help(self.panels.help_key(QApplication.focusWidget())), "F1")
 
     def _fill(self, menu, keys):
         for key in keys.split():
@@ -242,6 +245,8 @@ class MainWindow(QMainWindow):
         self._fill(self.view_menu, "view.nodes view.signals view.search | view.zoom_in "
                    "view.zoom_out view.fit | view.focus view.fullscreen | view.save_layout "
                    "view.layouts view.recall view.reset_layout")
+        self.panels_menu = self.view_menu.addMenu("插件面板")
+        self.panels_menu.setEnabled(False)
         self.tools_menu = menu.addMenu("工具(&T)")
         self._fill(self.tools_menu, "studio.commands studio.plugins studio.diagnostics | "
                    "studio.access studio.accounts studio.preferences")
@@ -377,6 +382,7 @@ class MainWindow(QMainWindow):
         self.statusBar().setStyleSheet(self._sheet)
         self.home.setStyleSheet(self._sheet)
         self.home.set_theme(t, self.compact)
+        self.panels.set_theme()
         for widget in (self.menuBar(), self.project_strip, self.statusBar(), self.home):
             sync_buttons(widget, t)
         for dock in self.layouts.docks:
@@ -449,12 +455,14 @@ class MainWindow(QMainWindow):
 
     def plugin_changed(self, plugin_id):
         self._capabilities.revoke(plugin_id)
+        self.panels.prune(plugin_id)
         if self.help_dialog is not None:
             self.help_dialog.close()
-        self._project_updated()
+        self.files.plugin_status_changed()
 
     def closeEvent(self, event):
         if not self.access.active:
+            self.panels.close_all()
             self._capabilities.close()
             event.accept()
             return
@@ -464,6 +472,7 @@ class MainWindow(QMainWindow):
         self.layouts.persist()
         super().closeEvent(event)
         if event.isAccepted():
+            self.panels.close_all()
             self._capabilities.close()
 
     def permitted_plugins(self):
@@ -500,6 +509,7 @@ class MainWindow(QMainWindow):
             self.files.new()
 
     def _access_state(self):
+        self.panels.prune()
         self.files.refresh()
 
     def permissions(self):
@@ -567,6 +577,8 @@ class MainWindow(QMainWindow):
 
     def _display_runtime(self, runtime, *, same_snapshot=False):
         """Commit a controller-approved change, retaining docks and layout."""
+        if not same_snapshot:
+            self.panels.close_all()
         old = self.content
         previous = self.node_id if self.runtime and runtime and self.runtime.project == runtime.project else None
         if runtime is None:
@@ -612,6 +624,8 @@ class MainWindow(QMainWindow):
         if old is not self.home:
             self.pages.removeWidget(old)
             old.deleteLater()
+        if same_snapshot:
+            self.panels.publish(reset=True)
 
     def _choose(self, index):
         if index >= 0 and self.sender() is self.selector:
@@ -639,6 +653,8 @@ class MainWindow(QMainWindow):
             changed = self.runtime.apply(samples)
             self.diagram.refresh(changed)
             self.model.refresh(changed)
+            if changed:
+                self.panels.publish(changed)
         except Exception:
             self.diagnostics.rejected_batches += 1
             raise
@@ -724,7 +740,13 @@ class MainWindow(QMainWindow):
         result = dialog.exec()
         if dialog.providers and dialog.choices.currentRow() >= 0:
             selected = dialog.providers[dialog.choices.currentRow()]
-            if result == QDialog.Accepted:
+            if result == QDialog.Accepted and dialog.open_panel:
+                try:
+                    with self._plugin_context(selected):
+                        self.panels.open(selected)
+                except Exception as exc:
+                    self._warning("无法打开插件面板", f"{selected.title}\n{exc}")
+            elif result == QDialog.Accepted:
                 self._open_provider(selected)
             else:
                 self.access.audit("plugin", selected, cancelled=True)

@@ -109,6 +109,9 @@ class ProjectController:
     def refresh(self):
         self.window._project_updated()
 
+    def plugin_status_changed(self):
+        self._update("插件可用状态已更新")
+
     def _update(self, text):
         if self.limited:
             text += "  ·  插件需求未满足，兼容查看。请在工程管理中核对。"

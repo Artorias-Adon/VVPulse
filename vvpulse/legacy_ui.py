@@ -86,6 +86,12 @@ class LegacyPreview(QDialog):
         project = self.migration.project
         nodes = {node.id: node.name for node in project.nodes}
         lines = [project.name]
+        if counts["skipped_links"]:
+            lines.append("未保留连线    端点无法确定 {unresolved_links} 条    "
+                         "同一设备内 {same_device_links} 条    重复合并 {duplicate_links} 条".format(**counts))
+        if counts["omitted_units"]:
+            lines.append("仅保留可识别的物理单位，请核对空白单位。" if counts["keep_units"]
+                         else "已取消保留单位，所有信号的单位将留空。")
         lines.extend(f"{node.id}    {node.name}" for node in project.nodes[:30])
         if len(nodes) > 30:
             lines.append("… 仅显示前 30 台设备")

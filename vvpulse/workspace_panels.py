@@ -211,6 +211,8 @@ class WorkspacePanels:
     def _create(self, provider, key, spec, epoch):
         host = self.host
         dock = Pane(spec.title, f"plugin/{key[0]}/{key[1]}", "plugins", host)
+        dock.dismiss.setToolTip("关闭面板并停止订阅，可从插件中心重新打开")
+        dock.dismiss.setAccessibleName("关闭" + spec.title)
         dock.theme = host.theme
         dock.setStyleSheet(host._sheet)
         dock.update_icons()
@@ -286,6 +288,8 @@ class WorkspacePanels:
     def set_theme(self):
         self.prune()
         for session in tuple(self.sessions.values()):
+            if not session.active:
+                continue
             dock = session.dock
             dock.theme = self.host.theme
             dock.setStyleSheet(self.host._sheet)
@@ -303,7 +307,7 @@ class WorkspacePanels:
         runtime = self.host.runtime
         values = None
         for session in tuple(self.sessions.values()):
-            if not session.subscriptions:
+            if not session.subscriptions or not session.active:
                 continue
             if values is None:
                 samples = runtime.snapshot() if reset else {key: runtime.latest(key) for key in changed}

@@ -112,8 +112,10 @@ def make_components(stage: Path = STAGE) -> None:
 
     output = stage / "offline"
     sums = stage / "SHA256SUMS.txt"
-    if sums.exists() or sums.is_symlink():
-        raise FileExistsError("SHA256SUMS.txt already exists")
+    collection = stage / f"VVPulse-{VERSION}-offline-plugins.zip"
+    for target in (sums, collection):
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(target.name + " already exists")
     output.mkdir()
     actual = {}
     for name, data in bundles.items():
@@ -128,6 +130,13 @@ def make_components(stage: Path = STAGE) -> None:
         checksums.append(_checksum(path, stage))
     if actual != expected:
         raise ValueError("Offline files differ from the staged launcher manifest")
+    members = {f"VVPulse-{VERSION}-{name}.vvpplugin": data for name, data in bundles.items()}
+    members["SHA256SUMS.txt"] = "".join(
+        f"{hashlib.sha256(data).hexdigest()}  {filename}\n" for filename, data in members.items()
+    ).encode("ascii")
+    with collection.open("xb") as stream:
+        stream.write(_archive(members))
+    checksums.append(_checksum(collection, stage))
     with sums.open("x", encoding="ascii", newline="\n") as stream:
         stream.writelines(checksums)
 

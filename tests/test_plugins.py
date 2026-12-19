@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from vvpulse import __version__
 from vvpulse.core import Project
 from vvpulse.sdk import GROUP
 
@@ -33,7 +34,7 @@ class PluginTests(LocalFiles):
         for name, module in (("simulation", simulation), ("teaching", teaching)):
             with (ROOT / name / "pyproject.toml").open("rb") as file:
                 project = tomllib.load(file)["project"]
-            self.assertEqual(project["dependencies"], ["vvpulse>=2.0.0.dev2,<3"])
+            self.assertEqual(project["dependencies"], [f"vvpulse>={__version__},<3"])
             self.assertEqual(project["entry-points"][GROUP], {name: f"{module.__name__}:provider"})
             self.assertEqual(module.provider.id, name)
 

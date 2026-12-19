@@ -3,32 +3,39 @@
 import json
 import sys
 from pathlib import Path
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSettings, QSize, Qt
 from PySide6.QtGui import QKeySequence
-from PySide6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QListWidget, QMessageBox, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import (
+    QCheckBox, QDialog, QFileDialog, QHBoxLayout, QListWidget, QMessageBox, QPushButton, QVBoxLayout,
+)
 
+from . import sdk
 from .brand import icon
 from .permissions import ACCESS
 from .workspace import label as _label
 
 
-def load_disabled(access, settings):
-    if settings is None:
-        return
+def _disabled_ids(settings):
     raw = settings.value("plugins/disabled", "[]")
     try:
         items = json.loads(raw) if isinstance(raw, str) and len(raw) <= 65536 else None
     except (ValueError, RecursionError):
         items = None
     if type(items) is list and all(type(item) is str and 0 < len(item) <= 128 for item in items):
-        access.disable_plugins(items)
+        return set(items)
+    return set()
+
+
+def load_disabled(access, settings):
+    if settings is not None:
+        access.disable_plugins(_disabled_ids(settings))
 
 
 PLUGIN_USES = {
     "teaching": "教学实验与合成数据",
     "designer": "新建与编辑设备连接图",
     "simulation": "电路仿真、闭环实验与实测对照",
-    "recordings": "查看本地录制数据",
+    "recordings": "录制回放与信号观察面板",
     "logic": "绘制控制图、单步计算与导出 C99",
     "bridge": "读取本机 VVPhmi 快照",
 }
@@ -94,11 +101,15 @@ def _commands(names):
 
 
 class PluginsDialog(QDialog):
-    open_panel = False
     def __init__(self, parent, *, designer=False):
         super().__init__(parent)
+        self.open_panel = False
         self.access = parent.access
         self.providers = [p for p in parent.permitted_plugins() if not designer or p.id == "designer"]
+        manage = not designer and self.access.permits("plugin_settings")
+        if manage:
+            self.providers.extend(p for p in parent.discovered_providers
+                                  if p.id in self.access.disabled_plugins)
         can_install = self.access.permits("install")
         self.setWindowTitle("VVPulse 插件中心")
         self.setObjectName("plugins")
@@ -118,18 +129,20 @@ class PluginsDialog(QDialog):
             layout.addWidget(warning)
         if self.providers:
             self.choices = QListWidget(self)
+            self.labels = []
             for provider in self.providers:
                 use = PLUGIN_USES.get(provider.id)
                 title = provider.title if provider.title.casefold() == provider.id.casefold() else (
                     f"{provider.title}  /  {provider.id}")
-                self.choices.addItem(f"{use}    ·    {title}" if use else title)
+                self.labels.append(f"{use}    ·    {title}" if use else title)
+                self.choices.addItem(self.labels[-1])
             self.choices.setCurrentRow(0)
             self.choices.ensurePolished()
             rows = min(6, len(self.providers))
             self.choices.setFixedHeight(min(218, rows * max(30, self.choices.sizeHintForRow(0)) + 16))
             layout.addWidget(self.choices)
             warning = _label("插件将以当前用户权限运行。请确认你信任该插件的来源。"
-                             + ("打开新工作台后，当前工程和内存中的采样将被替换。"
+                             + ("普通打开可能替换当前工程和读数。面板使用当前工程，需插件支持。"
                                 if parent.runtime else ""), "warning")
             warning.setWordWrap(True)
             layout.addWidget(warning)
@@ -139,7 +152,7 @@ class PluginsDialog(QDialog):
         frozen = getattr(sys, "frozen", False)
         self.installer = parent.installer if frozen and can_install else None
         if not can_install:
-            hint = "本次会话不允许安装插件或编辑工程。仅列出符合当前权限的插件。"
+            hint = "本次会话不允许安装插件。仅列出符合当前权限的插件。"
         elif self.installer:
             hint = "可添加与安装程序同一次构建的离线插件。移除插件请重新运行安装程序。"
         elif frozen:
@@ -162,11 +175,73 @@ class PluginsDialog(QDialog):
         self.help_button.setShortcut(QKeySequence("F1"))
         self.help_button.setToolTip("查看所选插件的离线帮助 · F1")
         actions.addWidget(self.help_button)
+        self.toggle = None
+        self.panel_button = None
+        if self.providers and manage:
+            self.toggle = _button("停用", self.toggle_selected)
+            self.toggle.setAutoDefault(False)
+            actions.addWidget(self.toggle)
         actions.addStretch()
         actions.addWidget(_button("关闭", self.reject))
-        if self.providers:
-            actions.addWidget(_button("信任并打开", self.accept, "primary"))
         layout.addLayout(actions)
+        if self.providers:
+            launch = _row()
+            launch.addStretch()
+            if parent.runtime and not designer:
+                self.panel_button = _button("信任并打开面板", self.accept_panel)
+                self.panel_button.setAutoDefault(False)
+                launch.addWidget(self.panel_button)
+            self.launch = _button("信任并打开", self.accept, "primary")
+            launch.addWidget(self.launch)
+            layout.addLayout(launch)
+            self.choices.currentRowChanged.connect(self.refresh_choices)
+            self.refresh_choices()
+
+    def refresh_choices(self):
+        index = self.choices.currentRow()
+        for row, provider in enumerate(self.providers):
+            disabled = not self.access.plugin_enabled(provider.id)
+            self.choices.item(row).setText(("已停用  ·  " if disabled else "") + self.labels[row])
+        selected = self.providers[index] if index >= 0 else None
+        allowed = selected is not None and self.access.permits("plugin", selected)
+        self.launch.setEnabled(allowed)
+        self.help_button.setEnabled(allowed)
+        if self.panel_button:
+            compatible = (allowed and type(selected) is sdk.Plugin
+                          and (selected.id == "recordings" or selected.id not in PLUGIN_USES))
+            self.panel_button.setEnabled(compatible)
+            self.panel_button.setToolTip("在当前工程中打开面板" if compatible else "所选插件未启用或不提供面板")
+        if self.toggle:
+            self.toggle.setEnabled(selected is not None and self.access.permits("plugin_settings"))
+            self.toggle.setText("停用" if allowed else "启用")
+
+    def accept_panel(self):
+        self.open_panel = True
+        self.accept()
+
+    def toggle_selected(self):
+        index = self.choices.currentRow()
+        if index < 0 or self.toggle is None:
+            return
+        name = self.providers[index].id
+        enable = not self.access.plugin_enabled(name)
+        if not self.access.set_plugin_enabled(name, enable):
+            return
+        host = self.parentWidget()
+        host.plugin_changed(name)
+        self.refresh_choices()
+        if host.settings is not None:
+            # Preserve unrelated choices made in another window since startup.
+            host.settings.sync()
+            disabled = _disabled_ids(host.settings)
+            if enable:
+                disabled.discard(name)
+            else:
+                disabled.add(name)
+            host.settings.setValue("plugins/disabled", json.dumps(sorted(disabled)))
+            host.settings.sync()
+            if host.settings.status() != QSettings.NoError:
+                QMessageBox.warning(self, "插件设置", "修改已在当前窗口生效，无法保存到本机设置。")
 
     def context_help(self):
         index = self.choices.currentRow() if self.providers else -1
@@ -203,7 +278,7 @@ class PluginsDialog(QDialog):
         if self.installer is None:
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "添加离线插件", "", "VVPulse 离线插件 (*.vvpplugin)"
+            self, "添加离线插件", "", "VVPulse 离线插件或合集 (*.vvpplugin *.zip)"
         )
         if not path:
             return
@@ -211,7 +286,11 @@ class PluginsDialog(QDialog):
             self.access.audit("install")
             return
         try:
-            name = self.installer.add(Path(path), self.confirm_component)
+            if Path(path).suffix.lower() == ".zip":
+                names = self.install_bundle(Path(path))
+            else:
+                name = self.installer.add(Path(path), self.confirm_component)
+                names = (name,) if name else ()
         except (OSError, ValueError) as exc:
             box = QMessageBox(QMessageBox.Warning, "无法添加插件", "", parent=self)
             box.setTextFormat(Qt.PlainText)
@@ -219,5 +298,42 @@ class PluginsDialog(QDialog):
             box.exec()
             box.deleteLater()
             return
-        if name:
-            QMessageBox.information(self, "插件已添加", f"{name.title()} 将在重启 VVPulse 后可用。")
+        if names:
+            titles = "、".join(name.title() for name in names)
+            QMessageBox.information(self, "插件已添加", f"{titles} 将在重启 VVPulse 后可用。")
+
+    def install_bundle(self, path):
+        packages = self.installer.inspect_bundle(path)
+        installed = set(self.installer.verified_ids())
+        installed.update(p.id for p in self.parentWidget().discovered_providers)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("选择离线插件")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(_label("合集已通过本次构建的校验。勾选后逐个确认，取消将放弃整批添加。", "note"))
+        choices = []
+        for package in packages:
+            exists = package.name in installed
+            choice = QCheckBox(f"{package.name.title()}   ·   {PLUGIN_USES[package.name]}"
+                               + ("（已安装）" if exists else ""))
+            choice.setEnabled(not exists)
+            choice.setToolTip(f"SHA-256  {package.fingerprint}")
+            layout.addWidget(choice)
+            choices.append((choice, package))
+        actions = _row()
+        actions.addStretch()
+        actions.addWidget(_button("取消", dialog.reject))
+        confirm = _button("继续", dialog.accept, "primary")
+        confirm.setEnabled(False)
+        for choice, _ in choices:
+            choice.toggled.connect(lambda: confirm.setEnabled(any(c.isChecked() for c, _ in choices)))
+        actions.addWidget(confirm)
+        layout.addLayout(actions)
+        try:
+            if not dialog.exec():
+                return ()
+            selected = [p for c, p in choices if c.isEnabled() and c.isChecked()]
+            return self.installer.add_selected(
+                selected, lambda p: self.confirm_component(p.name),
+                allowed=lambda: self.access.permits("install"))
+        finally:
+            dialog.deleteLater()

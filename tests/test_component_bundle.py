@@ -7,6 +7,7 @@ import stat
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -53,6 +54,54 @@ class BundleTests(unittest.TestCase):
         stage_fixture(self.stage)
         self.teaching = self.stage / "components" / "teaching" / "vvpulse_teaching"
 
+    def collection(self):
+        manifest = {
+            file.relative_to(root).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+            for root in (self.stage / "components").iterdir()
+            for file in root.rglob("*") if file.is_file()
+        }
+        make_components(self.stage)
+        path = self.stage / f"VVPulse-{VERSION}-offline-plugins.zip"
+        return ComponentInstaller(self.stage, manifest), path
+
+    def test_batch_consent_expiry_and_verified_selection(self):
+        api, path = self.collection()
+        packages = api.inspect_bundle(path)
+        self.assertEqual(tuple(p.name for p in packages), COMPONENT_IDS)
+        pair = packages[:2]
+        self.assertFalse(api.add_selected(pair, lambda p: p is pair[0], allowed=lambda: True))
+        rights = iter([True, True, True, False])
+        self.assertFalse(api.add_selected(pair, lambda p: True, allowed=lambda: next(rights)))
+        self.assertFalse(api.target.exists())
+        with self.assertRaises(ValueError):
+            api.add_selected(pair * 2, self.fail, allowed=lambda: True)
+        with ZipFile(path, "a") as archive:
+            archive.writestr("unlisted", b"unexpected")
+        with self.assertRaises(ValueError):
+            api.inspect_bundle(path)
+        # The confirmed payload is the original, verified in-memory selection.
+        self.assertEqual(api.add_selected(iter(pair), lambda p: True, allowed=lambda: True),
+                         COMPONENT_IDS[:2])
+        self.assertEqual(api.verified_ids(), tuple(sorted(COMPONENT_IDS[:2])))
+
+    def test_batch_failure_preserves_preexisting_and_unrelated_files(self):
+        api, path = self.collection()
+        packages = api.inspect_bundle(path)
+        api.add_selected(packages[:1], lambda p: True, allowed=lambda: True)
+        note = api.target / "local.txt"
+        note.write_text("keep")
+        rename = Path.rename
+
+        def fail_last(source, dest):
+            if dest.name.endswith(".dist-info") and "logic" in dest.name:
+                raise OSError("test failure")
+            return rename(source, dest)
+
+        with patch.object(Path, "rename", fail_last), self.assertRaisesRegex(OSError, "test failure"):
+            api.add_selected(packages[1:3], lambda p: True, allowed=lambda: True)
+        self.assertEqual(note.read_text(), "keep")
+        self.assertEqual(api.verified_ids(), ("teaching",))
+
     def test_plugin_center_installs_exact_manifest_and_checksums(self):
         installer_dir = self.stage / "installer"
         installer_dir.mkdir()
@@ -86,7 +135,7 @@ class BundleTests(unittest.TestCase):
         sums = (self.stage / "SHA256SUMS.txt").read_text("ascii").splitlines()
         self.assertCountEqual(sums, [
             f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(self.stage).as_posix()}"
-            for p in [*bundles, exe]
+            for p in [*bundles, exe, self.stage / f"VVPulse-{VERSION}-offline-plugins.zip"]
         ])
         with self.assertRaises(FileExistsError):
             make_components(self.stage)
