@@ -233,11 +233,22 @@ class ProjectDialog(QDialog):
         page.addWidget(self.report, 1)
         row = _row(page)
         _button(row, "重新检查", self._refresh_handoff)
+        self.pair_button = _button(row, "核对配套文件…", self._pair_files, primary=True)
         self.manifest_button = _button(row, "导出清单…", lambda: self._finish(self.files.export("manifest")),
-                                       primary=True)
+                                       enabled=self.files.allowed("export"))
         row.addStretch()
         _button(row, "返回当前工程", lambda: self.tabs.setCurrentIndex(0))
         self.tabs.currentChanged.connect(self._refresh_handoff)
+
+    def _pair_files(self):
+        if not self.files.document or not self.files.allowed("import"):
+            return
+        from .handoff_dialog import HandoffDialog
+        dialog = HandoffDialog(self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def _refresh_handoff(self):
         if self.tabs.currentWidget() is not self.review:
@@ -247,6 +258,7 @@ class ProjectDialog(QDialog):
         can_export = files.allowed("export")
         self.manifest_button.setEnabled(can_export)
         runtime = files.window.runtime
+        self.pair_button.setEnabled(bool(doc and runtime and files.allowed("import")))
         if doc is None or runtime is None or not files.window.access.active:
             self.summary.setText("工程或会话已关闭")
             self.report.clear()

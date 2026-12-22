@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from vvpulse.core import Project
+from vvpulse.handoff import inspect_files
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins"
@@ -102,6 +103,18 @@ class ControlLab(unittest.TestCase):
         replay = self.folder / "replay.csv"
         binding.export(replay)
         recording = read_recording(project, replay)
+        results = inspect_files(project, graph=self.folder / "buck.vvp.json", recording=replay,
+                                experiment=self.folder / "buck.loop.json")
+        self.assertEqual([r.status for r in results], ["一致", "可配对", "一致", "已核对", "已核对", "提示"])
+        self.assertIn("32,403", results[1].detail)
+        self.assertIn("401 条", results[4].detail)
+        changed = self.data("buck.loop.json")
+        changed["inputs"]["target"]["value"] = 13
+        alternate = self.folder / "other.loop.json"
+        alternate.write_text(json.dumps(changed), "utf-8")
+        mixed = inspect_files(project, recording=replay, experiment=alternate)
+        self.assertEqual(mixed[4].status, "不匹配")
+        self.assertIn("201 条", mixed[4].detail)
         self.assertEqual(recording.times, trace.times_ns)
         for key, sequence in recording.samples.items():
             times = result.control_times_ns if key in ("target", "sense", "duty") else trace.times_ns

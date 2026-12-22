@@ -12,11 +12,12 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QThreadPool
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from vvpulse.core import Node, Project, ProjectError, Runtime, Sample, Signal
 from vvpulse.project_dialog import ProjectDialog
+from vvpulse.handoff_dialog import HandoffDialog
 from vvpulse.project_files import Document, Requirement, load_document, save_as
 from vvpulse.sdk import Plugin
 from vvpulse.studio import MainWindow
@@ -307,6 +308,61 @@ class ProjectUI(unittest.TestCase):
         self.assertNotIn("secret", dialog.report.toPlainText())
         loader.assert_not_called()
 
+    def test_pair_files_in_background_and_clear(self):
+        window = self.window(Runtime(project()))
+        parent = ProjectDialog(window.files)
+        self.addCleanup(parent.deleteLater)
+        parent.tabs.setCurrentWidget(parent.review)
+        self.assertTrue(parent.pair_button.isEnabled())
+        dialog = HandoffDialog(parent)
+        dialog.resize(620, 400)
+        dialog.show()
+        self.assertFalse(dialog.start.isEnabled())
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(self.file), "")):
+            dialog.choices[0][1].click()
+        dialog.start.click()
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
+        self.app.processEvents()
+        self.assertIn("一致", dialog.detail.toPlainText())
+        self.assertLessEqual(dialog.width(), 620)
+        self.assertLessEqual(dialog.height(), 400)
+        dialog.choices[0][3].click()
+        self.assertFalse(dialog.start.isEnabled())
+        self.assertFalse(dialog.detail.toPlainText())
+        self.assertFalse(window.files.dirty)
+        dialog.close()
+
+    def test_pair_files_cancel_discards_pending_result(self):
+        window = self.window(Runtime(project()))
+        parent = ProjectDialog(window.files)
+        self.addCleanup(parent.deleteLater)
+        dialog = HandoffDialog(parent)
+        dialog.show()
+        dialog._set(0, self.file)
+        dialog.start.click()
+        job = dialog.job
+        dialog.reject()
+        self.assertTrue(job.cancel.is_set())
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
+        self.app.processEvents()
+        self.assertFalse(dialog.detail.toPlainText())
+        self.assertFalse(dialog.paths)
+
+    def test_pair_files_rejects_stale_result(self):
+        window = self.window(Runtime(project()))
+        parent = ProjectDialog(window.files)
+        self.addCleanup(parent.deleteLater)
+        dialog = HandoffDialog(parent)
+        dialog.show()
+        dialog._set(0, self.file)
+        dialog.start.click()
+        window.access.tighten("view")
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
+        self.app.processEvents()
+        self.assertFalse(dialog.isVisible())
+        self.assertFalse(dialog.paths)
+        self.assertFalse(dialog.detail.toPlainText())
+
     def test_handoff_view_does_not_inspect_or_export(self):
         path = self.folder / "view.vvpack.json"
         save_as(Document.package(project(), [Requirement("future")]), path)
@@ -317,6 +373,7 @@ class ProjectUI(unittest.TestCase):
             self.addCleanup(dialog.deleteLater)
             dialog.tabs.setCurrentWidget(dialog.review)
             self.assertIn("只看模式未检查", dialog.plugins.item(0).text())
+            self.assertFalse(dialog.pair_button.isEnabled())
             self.assertIn("只看模式未检查", dialog.report.toPlainText())
             self.assertNotIn("未满足", window.files.status)
             self.assertFalse(dialog.manifest_button.isEnabled())
