@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -227,8 +228,107 @@ class ProjectUI(unittest.TestCase):
         self.assertFalse(window.files.save_as())
         self.assertFalse((self.folder / "stale.vvp.json").exists())
 
+    def test_handoff_without_file_and_snapshot_is_read_only(self):
+        window = self.window()
+        empty = ProjectDialog(window.files)
+        self.addCleanup(empty.deleteLater)
+        self.assertFalse(empty.tabs.isTabEnabled(5))
+        runtime = Runtime(project("secret-project"), mode="replay")
+        runtime.apply([Sample("v", 123456.789, 140)])
+        self.assertTrue(window.set_runtime(runtime))
+        dialog = ProjectDialog(window.files)
+        self.addCleanup(dialog.deleteLater)
+        dialog.tabs.setCurrentWidget(dialog.review)
+        self.assertTrue(dialog.report.isReadOnly())
+        report = dialog.report.toPlainText()
+        self.assertIn("尚无本地文件", report)
+        self.assertIn("1 路读数", report)
+        self.assertIn(".loop.json", report)
+        self.assertNotIn("123456", report)
+        self.assertNotIn("secret-project", report)
+        self.assertFalse(window.files.dirty)
+        self.assertEqual(runtime.latest("v").value, 123456.789)
+        self.chooser.assert_not_called()
+
+    def test_handoff_preview_matches_export_and_never_displays_config(self):
+        doc = Document.package(project(), [Requirement("future")],
+                               {"future": {"private": "C:/secret/path"}})
+        path = self.folder / "private.vvpack.json"
+        save_as(doc, path)
+        window = self.window()
+        self.assertTrue(window.files.open(path))
+        dialog = ProjectDialog(window.files)
+        self.addCleanup(dialog.deleteLater)
+        dialog.tabs.setCurrentWidget(dialog.review)
+        report = dialog.report.toPlainText()
+        self.assertIn("省略 1 项", report)
+        self.assertIn(f"{len(doc.share_copy().encode()):,} 字节", report)
+        dialog.tabs.setCurrentIndex(0)
+        dialog.carry.setChecked(True)
+        dialog.tabs.setCurrentWidget(dialog.review)
+        report = dialog.report.toPlainText()
+        self.assertIn("将包含 1 项", report)
+        self.assertIn("无法导出可携工程", report)
+        for text in ("private", "secret", "本地合成", str(self.folder)):
+            self.assertNotIn(text, report)
+        self.ask.assert_not_called()
+        self.chooser.assert_not_called()
+        self.ask.return_value = QMessageBox.Yes
+        self.chooser.return_value = (str(self.folder / "check"), "")
+        dialog.manifest_button.click()
+        self.assertNotIn("secret", (self.folder / "check.vvmanifest.json").read_text("utf-8"))
+        self.assertEqual(load_document(path), doc)
+        self.assertFalse(window.files.dirty)
+
+    def test_handoff_checks_availability_without_loading_providers(self):
+        loader = Mock(side_effect=AssertionError("unexpected load"))
+        names = ("matching", "different", "unknown", "disabled", "missing")
+        providers = [Plugin(name, name, loader, SimpleNamespace(dist=SimpleNamespace(version=version)))
+                     for name, version in zip(names, ("1", "2", None, "1"))]
+        doc = Document.package(project(), [Requirement(name, "1") for name in names])
+        path = self.folder / "check.vvpack.json"
+        save_as(doc, path)
+        window = self.window(providers=providers)
+        window.access.disable_plugins(["disabled"])
+        self.assertTrue(window.files.open(path))
+        self.assertEqual([item.status for item in window.files.handoff_checks()],
+                         ["ok", "mismatch", "unknown", "disabled", "missing"])
+        dialog = ProjectDialog(window.files)
+        self.addCleanup(dialog.deleteLater)
+        dialog.tabs.setCurrentWidget(dialog.review)
+        self.assertIn("待核对 4 项", dialog.summary.text())
+        window.access.tighten("offline")
+        dialog._refresh_handoff()
+        self.assertIn("当前权限不可用", dialog.report.toPlainText())
+        self.assertFalse(dialog.manifest_button.isEnabled())
+        window.discovery_error = "secret"
+        dialog._refresh_handoff()
+        self.assertIn("插件发现异常", dialog.report.toPlainText())
+        self.assertNotIn("secret", dialog.report.toPlainText())
+        loader.assert_not_called()
+
+    def test_handoff_view_does_not_inspect_or_export(self):
+        path = self.folder / "view.vvpack.json"
+        save_as(Document.package(project(), [Requirement("future")]), path)
+        with patch("vvpulse.sdk.discover") as discover, patch("vvpulse.project_ui.plugin_versions") as versions:
+            window = self.window(access="view", providers=None)
+            self.assertTrue(window.files.open(path))
+            dialog = ProjectDialog(window.files)
+            self.addCleanup(dialog.deleteLater)
+            dialog.tabs.setCurrentWidget(dialog.review)
+            self.assertIn("只看模式未检查", dialog.plugins.item(0).text())
+            self.assertIn("只看模式未检查", dialog.report.toPlainText())
+            self.assertNotIn("未满足", window.files.status)
+            self.assertFalse(dialog.manifest_button.isEnabled())
+            self.assertFalse(window.files.export("manifest"))
+            versions.assert_not_called()
+            discover.assert_not_called()
+            self.chooser.assert_not_called()
+
     def test_management_dialog_plugin_edits_and_small_layout(self):
         window = self.window(Runtime(project()))
+        window.preferences.values = replace(window.preferences.values, theme="dark")
+        window.apply_preferences()
         dialog = ProjectDialog(window.files)
         self.addCleanup(dialog.deleteLater)
         dialog.resize(620, 400)
@@ -243,11 +343,20 @@ class ProjectUI(unittest.TestCase):
         self.assertEqual(dialog.plugins.count(), 1)
         self.assertTrue(window.files.dirty)
         self.assertTrue(window.files.document.portable)
+        dialog.tabs.setCurrentWidget(dialog.review)
+        self.app.processEvents()
+        self.assertIn("未保存的修改", dialog.report.toPlainText())
+        self.assertIn("future", dialog.report.toPlainText())
+        self.assertLessEqual(dialog.width(), 620)
+        self.assertLessEqual(dialog.height(), 400)
+        dialog.tabs.setCurrentIndex(1)
         dialog.plugins.setCurrentRow(0)
         self.assertEqual(dialog.identifier.currentText(), "future")
         self.assertTrue(dialog.remove.isEnabled())
         dialog.remove.click()
         self.assertFalse(window.files.document.requirements)
+        dialog.tabs.setCurrentWidget(dialog.review)
+        self.assertNotIn("future", dialog.report.toPlainText())
         dialog.close()
 
     def test_recent_is_bounded_and_out_of_exports(self):

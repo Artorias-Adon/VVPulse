@@ -112,8 +112,33 @@ class ProjectController:
     def plugin_status_changed(self):
         self._update("插件可用状态已更新")
 
+    def handoff_checks(self):
+        """Explain availability without asking a provider to import or open."""
+        if not self.document or not self.document.requirements:
+            return ()
+        window = self.window
+        access = window.access
+        if access.mode == "view" or window.discovery_error:
+            reason = "unchecked" if access.mode == "view" else "unavailable"
+            return tuple(replace(item, status=reason)
+                         for item in check_requirements(self.document, {}))
+        providers = {p.id: p for p in window.discovered_providers if type(p) is sdk.Plugin}
+        rows = []
+        for item in self.checks:
+            provider = providers.get(item.id)
+            if not access.plugin_enabled(item.id):
+                item = replace(item, installed=None, status="disabled")
+            elif provider is not None and not access.permits("plugin", provider):
+                item = replace(item, installed=None, status="restricted")
+            rows.append(item)
+        return tuple(rows)
+
     def _update(self, text):
-        if self.limited:
+        if self.document and self.document.requirements and self.window.access.mode == "view":
+            text += "  ·  只看模式未检查插件需求。"
+        elif self.document and self.document.requirements and self.window.discovery_error:
+            text += "  ·  插件发现异常，未检查插件需求。"
+        elif self.limited:
             text += "  ·  插件需求未满足，兼容查看。请在工程管理中核对。"
         self.status = text
         self.refresh()

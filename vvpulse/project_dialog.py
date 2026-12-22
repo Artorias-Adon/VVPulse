@@ -3,13 +3,18 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QPushButton, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
+    QListWidgetItem, QPlainTextEdit, QPushButton, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .core import ProjectError
 from .project_files import Requirement
+from .workspace_theme import surface
 
-_STATUS = {"ok": "匹配", "unknown": "版本未知", "mismatch": "版本不符", "missing": "无可用入口"}
+_STATUS = {
+    "ok": "匹配", "unknown": "版本未知", "mismatch": "版本不符", "missing": "无可用入口",
+    "disabled": "本机已停用", "restricted": "当前权限不可用", "unchecked": "只看模式未检查",
+    "unavailable": "插件发现异常，未检查",
+}
 
 
 def _text(title="", style="note"):
@@ -49,9 +54,25 @@ class ProjectDialog(QDialog):
     def __init__(self, files, *, recovery=False):
         super().__init__(files.window)
         self.files = files
-        self.setObjectName("plugins")
+        self.setObjectName("projects")
         self.setWindowTitle("工程管理")
-        self.resize(680, 446)
+        self.resize(740, 526)
+        t = files.window.theme
+        self.setStyleSheet(surface(t, files.window.compact) + f"""
+            QDialog#projects {{ background: {t.paper}; }}
+            QLabel#title {{ color: {t.ink}; font-size: 20px; font-weight: 600; }}
+            QLabel#warning {{ color: {t.warning}; }}
+            QCheckBox {{ color: {t.text}; }}
+            QTabWidget::pane {{ background: {t.paper}; border: 1px solid {t.line}; }}
+            QTabBar::tab {{ padding: 7px 10px; background: {t.paper}; color: {t.text}; }}
+            QTabBar::tab:selected {{ color: {t.accent}; background: {t.selected}; }}
+            QTabBar::tab:disabled {{ color: {t.muted}; }}
+            QPushButton#primary:disabled {{ color: {t.muted}; background: {t.inset}; }}
+            QListWidget, QPlainTextEdit {{ border: 1px solid {t.line}; border-radius: 5px;
+                padding: 7px; selection-color: {t.ink}; selection-background-color: {t.selected}; }}
+            QPlainTextEdit {{ color: {t.text}; background: {t.canvas}; font-size: 14px; }}
+            QListWidget::item {{ padding: 4px; }}
+        """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 14, 18, 14)
         layout.addWidget(_text("工程管理", "title"))
@@ -62,6 +83,7 @@ class ProjectDialog(QDialog):
         self._recent()
         self._history(backup=True)
         self._history(backup=False)
+        self._handoff()
         self.tabs.setCurrentIndex(4 if recovery else 0)
         row = _row(layout)
         row.addWidget(_text("打开工程只读取本地结构，不会自动运行或安装插件。"), 1)
@@ -103,7 +125,9 @@ class ProjectDialog(QDialog):
         page.addWidget(name)
         page.addWidget(_text(f"{counts['nodes']} 节点   ·   {counts['links']} 连线   ·   "
                              f"{counts['signals']} 信号   ·   {len(doc.requirements)} 项插件需求"))
-        if files.limited:
+        if not files.can_write:
+            page.addWidget(_text("当前权限仅允许查看工程，不能保存或导出。"))
+        elif files.limited:
             page.addWidget(_text("兼容查看  ·  请核对插件需求。保存会要求新建副本。", "warning"))
         else:
             page.addWidget(_text("保存工程结构，不写入实时读数、回放数据或当前快照。"))
@@ -158,7 +182,7 @@ class ProjectDialog(QDialog):
     def _fill_plugins(self):
         self.plugins.clear()
         configured = self.files.document.extensions
-        for row in self.files.checks:
+        for row in self.files.handoff_checks():
             local = row.installed or "—"
             config = "   ·   含配置" if row.id in configured else ""
             _add(self.plugins, f"{row.id}   ·   要求 {row.version or '任意'}   ·   "
@@ -195,6 +219,78 @@ class ProjectDialog(QDialog):
                 self._fill_plugins()
         except ProjectError as exc:
             self.files.window._warning("无效的插件需求", exc)
+
+    def _handoff(self):
+        page = self._page("交接检查", enabled=bool(self.files.document))
+        if not self.files.document:
+            return
+        self.review = page.parentWidget()
+        self.summary = _text("", "heading")
+        page.addWidget(self.summary)
+        self.report = QPlainTextEdit()
+        self.report.setReadOnly(True)
+        self.report.setAccessibleName("交接检查明细")
+        page.addWidget(self.report, 1)
+        row = _row(page)
+        _button(row, "重新检查", self._refresh_handoff)
+        self.manifest_button = _button(row, "导出清单…", lambda: self._finish(self.files.export("manifest")),
+                                       primary=True)
+        row.addStretch()
+        _button(row, "返回当前工程", lambda: self.tabs.setCurrentIndex(0))
+        self.tabs.currentChanged.connect(self._refresh_handoff)
+
+    def _refresh_handoff(self):
+        if self.tabs.currentWidget() is not self.review:
+            return
+        files = self.files
+        doc = files.document
+        can_export = files.allowed("export")
+        self.manifest_button.setEnabled(can_export)
+        runtime = files.window.runtime
+        if doc is None or runtime is None or not files.window.access.active:
+            self.summary.setText("工程或会话已关闭")
+            self.report.clear()
+            self.manifest_button.setEnabled(False)
+            return
+        rows = files.handoff_checks()
+        problems = [item for item in rows if item.status != "ok"]
+        self.summary.setText(f"插件需求 {len(rows)} 项   ·   待核对 {len(problems)} 项"
+                             if rows else "工程未声明插件需求")
+        lines = []
+        if rows:
+            lines.append("插件核对（本机状态，接收方需另核对）")
+            for item in sorted(rows, key=lambda row: row.status == "ok"):
+                local = f"   ·   本机 {item.installed}" if item.installed else ""
+                lines.append(f"{item.id}   ·   {_STATUS[item.status]}   ·   要求 {item.version or '任意'}{local}")
+            lines.append("")
+        lines.append("工程与文件")
+        if files.dirty:
+            lines.append("有未保存的修改。检查基于工作台当前内容，发送原文件前请保存。")
+        if not files.path:
+            lines.append("当前工程尚无本地文件，请先另存或导出。")
+        elif not files.dirty:
+            lines.append("当前结构没有待保存的修改。")
+        count = len(runtime.snapshot())
+        if count:
+            lines.append(f"已有 {count} 路读数不会随工程保存。回放请另附配套 CSV 和设备图。")
+        lines.append("复算闭环实验请另附 .loop.json，已有波形需单独导出。")
+        if can_export:
+            carry = self.carry.isChecked()
+            lines.extend(["", "可携工程导出预览"])
+            configured = len(doc.extensions)
+            if configured:
+                lines.append(f"将包含 {configured} 项插件配置，请核对私密内容。" if carry else
+                             f"将省略 {configured} 项插件配置。可在「当前工程」勾选保留。")
+            try:
+                size = len(doc.share_copy(include_extensions=carry).encode())
+            except ProjectError as exc:
+                lines.append(f"无法导出可携工程。{exc}")
+            else:
+                lines.append(f"预计 {size:,} 字节。请人工核对设备、信号名称和标签。")
+            lines.extend(["", "清单只含格式、结构数量、插件需求和已配置的插件 ID。"])
+        else:
+            lines.append("当前权限不允许导出，需由具备工程权限的用户操作。")
+        self.report.setPlainText("\n".join(lines))
 
     def _recent(self):
         page = self._page("最近工程", enabled=self.files.allowed("recent"))
