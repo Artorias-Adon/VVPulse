@@ -1,0 +1,6 @@
+time_ns,signal,value,quality
+0,u,1.125,good
+100,u,2,good
+100,k,false,good
+300,u,2,good
+500,u,3,good

@@ -1,0 +1,28 @@
+{
+  "schema": "vvpulse.project/1",
+  "name": "示例 · 离线对照",
+  "nodes": [
+    {
+      "id": "demo",
+      "name": "合成设备",
+      "x": 12.0,
+      "y": 20.0,
+      "kind": "device"
+    }
+  ],
+  "links": [],
+  "signals": [
+    {
+      "id": "u",
+      "node": "demo",
+      "name": "输出",
+      "unit": "V"
+    },
+    {
+      "id": "k",
+      "node": "demo",
+      "name": "开关",
+      "unit": ""
+    }
+  ]
+}
