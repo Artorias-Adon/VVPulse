@@ -246,7 +246,11 @@ class ProjectDialog(QDialog):
         from .handoff_dialog import HandoffDialog
         dialog = HandoffDialog(self)
         try:
-            dialog.exec()
+            if dialog.exec() and dialog.target is not None:
+                window = self.files.window
+                if self.files.document is dialog.document and self.files.allowed("import"):
+                    self.accept()
+                    window.locate_signal(dialog.document, dialog.target)
         finally:
             dialog.deleteLater()
 

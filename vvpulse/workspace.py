@@ -629,7 +629,7 @@ class Signals(QWidget):
         self.view.setAccessibleName("节点信号、质量与采样时间")
         self.view.setModel(self.model)
         self.view.setItemDelegate(_SignalRows(self.view))
-        self.view.setSelectionMode(QListView.NoSelection)
+        self.view.setSelectionMode(QListView.SingleSelection)
         self.view.setUniformItemSizes(True)
         self.view.setMouseTracking(True)
         self.view.setVerticalScrollMode(QListView.ScrollPerPixel)

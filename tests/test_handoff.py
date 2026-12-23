@@ -61,7 +61,27 @@ class Handoff(unittest.TestCase):
         self.assertIn("单位不同", result[0].detail)
         self.assertIn("缺少信号", result[0].detail)
         self.assertEqual(result[0].status, "不匹配")
+        self.assertEqual([item.key for item in result[0].issues], ["u", "k"])
+        self.assertEqual(result[0].issues[0].reason, "单位不同")
         self.assertIn("所选设备图缺少", str(result))
+
+    def test_identical_names_never_match_different_ids(self):
+        changed = replace(self.project, nodes=(*self.project.nodes, Node("b", "B", 1, 1)),
+                          signals=(Signal("u", "b", "U", "A"), Signal("foreign", "a", "K", "1")))
+        changed.save(self.graph)
+        result = self.check()
+        self.assertEqual([(x.key, x.reason) for x in result[0].issues],
+                         [("u", "单位不同、归属设备不同"), ("k", "对方图中缺少此信号"), ("foreign", "仅对方图中存在")])
+        self.assertNotIn("foreign", repr(result))
+        self.assertEqual(result[0].issues[0].changes, (("单位", "V", "A"), ("设备", "a", "b")))
+        self.assertEqual(result[-2].issues[0].key, "k")
+
+    def test_private_csv_id_only_available_in_local_details(self):
+        self.rows("0,secret,1,good")
+        result = self.check()[1]
+        self.assertEqual(result.issues[0].key, "secret")
+        self.assertNotIn("secret", repr(result))
+        self.assertNotIn("secret", result.detail)
 
     def test_constant_input_and_non_simulation_samples(self):
         self.data["workspace"]["project"]["signals"].append(
@@ -74,6 +94,11 @@ class Handoff(unittest.TestCase):
         self.assertEqual(self.check()[4].status, "未检查")
         self.rows("0,target,4,simulation_synthetic")
         self.assertEqual(self.check()[4].status, "不匹配")
+        self.rows("".join(f"{i},target,4,simulation_synthetic\n" for i in range(100)))
+        item, = self.check()[4].issues
+        self.assertEqual(item.key, "target")
+        self.assertIn("100 条", item.reason)
+        self.assertIn("第 2 行", item.reason)
         self.rows("0,target,3,simulation_synthetic")
         self.assertEqual(self.check()[4].status, "已核对")
 
@@ -99,6 +124,8 @@ class Handoff(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.data["workspace"] = dict(ws, **{key: value})
                 self.assertIn(expected, self.check()[2].detail)
+                if value:
+                    self.assertEqual(self.check()[2].issues[0].key, next(iter(value.values())))
         del self.data["workspace"]
         self.assertEqual(self.check()[2].status, "未关联")
 

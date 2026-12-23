@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from concurrent.futures import CancelledError
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import StringIO
 from pathlib import Path
 import stat
@@ -18,14 +18,26 @@ MAX_ROWS = 100_000
 
 
 @dataclass(frozen=True)
+class SignalIssue:
+    key: str = field(repr=False)
+    reason: str
+    changes: tuple[tuple[str, str, str], ...] = field(default=(), repr=False)
+
+
+@dataclass(frozen=True)
 class Finding:
     subject: str
     status: str
     detail: str
+    issues: tuple[SignalIssue, ...] = field(default=(), repr=False)
 
 
 class Invalid(ValueError):
     """Only messages authored here may reach the UI."""
+
+    def __init__(self, message, key=None):
+        super().__init__(message)
+        self.issues = (SignalIssue(key, message),) if isinstance(key, str) and key.strip() else ()
 
 
 def _read(path, limit):
@@ -51,21 +63,37 @@ def _difference(project, other, subject):
         return Finding(subject, "一致", f"与当前工程一致，{len(other.signals)} 路信号")
     left = {s.id: s for s in project.signals}
     right = {s.id: s for s in other.signals}
-    shared = left.keys() & right.keys()
-    counts = [
-        ("缺少信号", len(left.keys() - right.keys())),
-        ("额外信号", len(right.keys() - left.keys())),
-        ("单位不同", sum(left[k].unit != right[k].unit for k in shared)),
-        ("归属设备不同", sum(left[k].node != right[k].node for k in shared)),
-        ("设备 ID 或类型不同", int({n.id: n.kind for n in project.nodes} !=
-                               {n.id: n.kind for n in other.nodes})),
-        ("连线不同", int(Counter((x.source, x.target) for x in project.links) !=
-                        Counter((x.source, x.target) for x in other.links))),
-    ]
-    changes = [f"{label} {n} 路" if i < 4 else label
-               for i, (label, n) in enumerate(counts) if n]
+    issues = []
+    counts = Counter()
+    for key, signal in left.items():
+        peer = right.get(key)
+        if peer is None:
+            counts["缺少信号"] += 1
+            issues.append(SignalIssue(key, "对方图中缺少此信号"))
+            continue
+        reasons = []
+        values = []
+        if signal.unit != peer.unit:
+            counts["单位不同"] += 1
+            reasons.append("单位不同")
+            values.append(("单位", signal.unit, peer.unit))
+        if signal.node != peer.node:
+            counts["归属设备不同"] += 1
+            reasons.append("归属设备不同")
+            values.append(("设备", signal.node, peer.node))
+        if reasons:
+            issues.append(SignalIssue(key, "、".join(reasons), tuple(values)))
+    for key in right:
+        if key not in left:
+            counts["额外信号"] += 1
+            issues.append(SignalIssue(key, "仅对方图中存在"))
+    changes = [f"{label} {n} 路" for label, n in counts.items()]
+    if {n.id: n.kind for n in project.nodes} != {n.id: n.kind for n in other.nodes}:
+        changes.append("设备 ID 或类型不同")
+    if Counter((x.source, x.target) for x in project.links) != Counter((x.source, x.target) for x in other.links):
+        changes.append("连线不同")
     if changes:
-        return Finding(subject, "不匹配", "，".join(changes))
+        return Finding(subject, "不匹配", "，".join(changes), tuple(issues))
     return Finding(subject, "提示", "信号、单位和连接关系一致，名称、标签、顺序或布局有变化")
 
 
@@ -82,7 +110,8 @@ def _recording(path, project, stimuli, cancel):
     first = last = None
     count = 0
     compared = differences = 0
-    first_difference = None
+    first_lines = {}
+    per_signal = Counter()
     try:
         header = [s.strip() for s in next(reader, [])]
         if len(header) != 4 or set(header) != {"time_ns", "signal", "value", "quality"}:
@@ -99,26 +128,27 @@ def _recording(path, project, stimuli, cancel):
             key = fields["signal"]
             raw = fields["time_ns"].strip()
             if key not in known:
-                raise Invalid(f"第 {reader.line_num} 行信号 ID 不在当前工程中")
+                raise Invalid(f"第 {reader.line_num} 行信号 ID 不在当前工程中", key)
             if not raw.isascii() or not raw.isdecimal() or len(raw) > 20:
-                raise Invalid(f"第 {reader.line_num} 行时间应为不超过 20 位的非负整数纳秒")
+                raise Invalid(f"第 {reader.line_num} 行时间应为不超过 20 位的非负整数纳秒", key)
             time = int(raw)
             if last is not None and time < last:
-                raise Invalid(f"第 {reader.line_num} 行时间倒退")
+                raise Invalid(f"第 {reader.line_num} 行时间倒退", key)
             if latest.get(key) == time:
-                raise Invalid(f"第 {reader.line_num} 行同一信号同时刻重复")
+                raise Invalid(f"第 {reader.line_num} 行同一信号同时刻重复", key)
             raw = fields["value"].strip().lower()
             try:
                 value = raw == "true" if raw in ("true", "false") else float(raw)
                 sample = Sample(key, value, time, fields["quality"].strip())
             except ValueError:
-                raise Invalid(f"第 {reader.line_num} 行读数或质量无效") from None
+                raise Invalid(f"第 {reader.line_num} 行读数或质量无效", key) from None
             if key in stimuli and sample.quality == "simulation_synthetic":
                 at, before, after = stimuli[key]
                 compared += 1
                 if type(value) is bool or value != (before if time < at else after):
                     differences += 1
-                    first_difference = first_difference or reader.line_num
+                    first_lines.setdefault(key, reader.line_num)
+                    per_signal[key] += 1
             if count == 0:
                 first = time
             latest[key] = last = time
@@ -131,8 +161,11 @@ def _recording(path, project, stimuli, cancel):
             f"{first:,} 至 {last:,} ns。CSV 不含单位")
     evidence = None
     if differences:
+        first_difference = min(first_lines.values())
+        issues = tuple(SignalIssue(key, f"给定值不同 {n:,} 条，首见第 {first_lines[key]:,} 行")
+                       for key, n in per_signal.items())
         evidence = Finding("控制给定", "不匹配", f"第 {first_difference:,} 行起发现 {differences} 条给定值与实验不同。"
-                           "请确认是否选错实验版本或时间原点")
+                           "请确认是否选错实验版本或时间原点", issues)
     elif compared:
         evidence = Finding("控制给定", "已核对", f"{compared} 条合成给定值与对应时刻的实验设置一致")
     elif stimuli:
@@ -223,14 +256,14 @@ def _experiment(path):
         for index, (source, target) in enumerate(pairs.items(), 1):
             where = f"{label}映射第 {index} 项"
             if source not in sources:
-                raise Invalid(where + "引用不存在的来源")
+                raise Invalid(where + "引用不存在的来源", target)
             if (not isinstance(target, str) or target not in units
                     or len(target) > 256 or not target.isprintable()):
-                raise Invalid(where + "目标信号无效或不存在")
+                raise Invalid(where + "目标信号无效或不存在", target)
             if target in used:
-                raise Invalid(where + "重复使用目标信号")
+                raise Invalid(where + "重复使用目标信号", target)
             if units[target] != sources[source]:
-                raise Invalid(where + "与目标信号单位不一致")
+                raise Invalid(where + "与目标信号单位不一致", target)
             used.add(target)
     return embedded, used, duration, _stimuli(data, inputs, probes, duration)
 
@@ -242,7 +275,7 @@ def _inspect(label, path, cancel, read, *args):
     try:
         return read(path, *args)
     except Invalid as exc:
-        return Finding(label, "需处理", str(exc))
+        return Finding(label, "需处理", str(exc), exc.issues)
     except (OSError, ValueError, OverflowError, RecursionError):
         return Finding(label, "未通过", "请检查本地文件、UTF-8 编码、格式及引用")
 
@@ -274,15 +307,19 @@ def inspect_files(project: Project, *, graph: Path | None = None, recording: Pat
     if isinstance(selected, Project):
         absent = recorded - {s.id for s in selected.signals}
         if absent:
-            results.append(Finding("记录与设备图", "不匹配", f"所选设备图缺少记录中的 {len(absent)} 路信号"))
+            results.append(Finding("记录与设备图", "不匹配", f"所选设备图缺少记录中的 {len(absent)} 路信号",
+                                   tuple(SignalIssue(k, "有记录，所选图缺少此信号") for k in sorted(absent))))
     if evidence:
         results.append(evidence)
     if signals:
-        missing, extra = len(signals - recorded), len(recorded - signals)
+        missing, extra = signals - recorded, recorded - signals
         if missing or extra or last > duration:
+            issues = [SignalIssue(k, "有实验映射，未见记录") for k in sorted(missing)]
+            issues.extend(SignalIssue(k, "有记录，实验未映射") for k in sorted(extra))
             results.append(Finding("记录与实验", "请核对",
-                                   f"记录缺少 {missing} 路映射，另有 {extra} 路未映射信号。"
-                                   + ("记录末时刻超出实验时长，请核对时间原点。" if last > duration else "")))
+                                   f"记录缺少 {len(missing)} 路映射，另有 {len(extra)} 路未映射信号。"
+                                   + ("记录末时刻超出实验时长，请核对时间原点。" if last > duration else ""),
+                                   tuple(issues)))
         else:
             results.append(Finding("记录与实验", "提示", "信号集合一致，无法据此确认记录来自本次实验"))
     return tuple(results)

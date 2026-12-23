@@ -644,6 +644,28 @@ class MainWindow(QMainWindow):
         self.signals.select(index, node_id)
         self.diagnostics.last_node_selection_ns = perf_counter_ns() - start
 
+    def locate_signal(self, document, key):
+        """Reveal an exact signal in the same active project, never by its display name."""
+        if (not self.runtime or not document or self.files.document is not document
+                or not self.files.allowed("import") or self.runtime.project != document.project):
+            return False
+        signal = next((s for s in document.project.signals if s.id == key), None)
+        if signal is None:
+            return False
+        self.layouts.set_focus(False)
+        self.signal_dock.show()
+        self.signal_dock.raise_()
+        if self.node_id == signal.node:
+            self.navigation.navigate(self.node_indices[signal.node])
+            self.diagram.ensureVisible(self.diagram.current, 8, 8)
+        else:
+            self.select_node(signal.node)
+        index = self.model.index(self.model.indices[key])
+        self.signals_view.setCurrentIndex(index)
+        self.signals_view.scrollTo(index, self.signals_view.ScrollHint.PositionAtCenter)
+        self.signals_view.setFocus()
+        return True
+
     def apply_samples(self, samples):
         """Apply a batch on the UI thread. No polling, no project reload."""
         start = perf_counter_ns()

@@ -1,17 +1,66 @@
 """Temporary file choices for checking a handoff against the current project."""
 
 from concurrent.futures import CancelledError
+from html import escape
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QObject, Qt, QThreadPool, Signal, Slot
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QPushButton, QVBoxLayout,
+    QPlainTextEdit, QPushButton, QStackedWidget, QTableView, QVBoxLayout, QWidget,
 )
 
 from .handoff import inspect_files
+
+
+def _display(text):
+    # Never use display text to look up a signal. Control characters can hide part of an ID.
+    return text if text.isprintable() else repr(text)
+
+
+class _Issues(QAbstractTableModel):
+    headers = ("来源", "信号 ID", "当前设备 ID", "差异原因")
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.rows = self.visible = ()
+        self.nodes = {}
+
+    def load(self, findings, project):
+        self.nodes = {s.id: s.node for s in project.signals} if findings else {}
+        self.rows = tuple((item.subject, issue) for item in findings for issue in item.issues)
+        self.filter("")
+
+    def filter(self, text):
+        self.beginResetModel()
+        query = text.casefold()
+        self.visible = (tuple(row for row in self.rows if query in row[1].key.casefold())
+                        if query else self.rows)
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.visible)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.headers)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
+            return self.headers[section]
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid() or role not in (Qt.DisplayRole, Qt.ToolTipRole):
+            return None
+        source, issue = self.visible[index.row()]
+        if index.column() == 3 and issue.changes:
+            text = "，".join(f"{kind}  {_display(a) or '未填写'} → {_display(b) or '未填写'}"
+                             for kind, a, b in issue.changes)
+        else:
+            value = (source, issue.key, self.nodes.get(issue.key, "无此信号"), issue.reason)[index.column()]
+            text = _display(value)
+        return escape(text) if role == Qt.ToolTipRole else text
 
 
 class _Check(QObject):
@@ -41,11 +90,18 @@ class HandoffDialog(QDialog):
         self.document = self.files.document
         self.job = None
         self.paths = {}
+        self.target = None
         self.setWindowTitle("核对配套文件")
         self.setObjectName("projects")
         self.setStyleSheet(parent.styleSheet())
         self.resize(760, 526)
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.pages = QStackedWidget()
+        outer.addWidget(self.pages)
+        summary = QWidget()
+        self.pages.addWidget(summary)
+        layout = QVBoxLayout(summary)
         layout.setContentsMargins(18, 14, 18, 14)
         title = QLabel("核对配套文件")
         title.setObjectName("title")
@@ -92,10 +148,117 @@ class HandoffDialog(QDialog):
         self.start.setEnabled(False)
         self.start.clicked.connect(self._start)
         actions.addWidget(self.start)
+        self.show_issues = QPushButton("信号差异")
+        self.show_issues.setEnabled(False)
+        self.show_issues.clicked.connect(self._open_issues)
+        actions.addWidget(self.show_issues)
         actions.addStretch()
         close = QPushButton("关闭")
         close.clicked.connect(self.reject)
         actions.addWidget(close)
+        self._issue_page()
+        self.guard = QTimer(self)
+        self.guard.timeout.connect(self._check_access)
+        self.guard.start(1000)
+
+    def _check_access(self):
+        if not self._current():
+            self.reject()
+
+    def _issue_page(self):
+        page = QWidget()
+        self.pages.addWidget(page)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(18, 14, 18, 14)
+        heading = QLabel("信号差异")
+        heading.setObjectName("title")
+        layout.addWidget(heading)
+        self.search = QLineEdit()
+        self.search.setClearButtonEnabled(True)
+        self.search.setPlaceholderText("按信号 ID 搜索")
+        self.search.setAccessibleName("搜索差异信号")
+        layout.addWidget(self.search)
+        self.issues = _Issues(self)
+        self.table = QTableView()
+        self.table.setAccessibleName("配套文件信号差异")
+        self.table.setModel(self.issues)
+        self.table.setSelectionBehavior(QTableView.SelectRows)
+        self.table.setSelectionMode(QTableView.SingleSelection)
+        self.table.setEditTriggers(QTableView.NoEditTriggers)
+        self.table.setWordWrap(False)
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        for col, width in enumerate((100, 115, 115, 200)):
+            self.table.setColumnWidth(col, width)
+        t = self.files.window.theme
+        self.table.setStyleSheet(f"""
+            QTableView {{ color: {t.text}; background: {t.paper}; alternate-background-color: {t.canvas};
+                selection-color: {t.ink}; selection-background-color: {t.selected}; border: 1px solid {t.line}; }}
+            QHeaderView::section {{ color: {t.ink}; background: {t.inset}; padding: 6px; border: none; }}
+        """)
+        layout.addWidget(self.table, 1)
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        layout.addWidget(self.hint)
+        actions = QHBoxLayout()
+        layout.addLayout(actions)
+        back = QPushButton("返回核对结果")
+        back.clicked.connect(lambda: self.pages.setCurrentIndex(0))
+        actions.addWidget(back)
+        actions.addStretch()
+        self.locate = QPushButton("在工作台定位")
+        self.locate.setObjectName("primary")
+        self.locate.setEnabled(False)
+        self.locate.clicked.connect(self._locate)
+        actions.addWidget(self.locate)
+        self.table.selectionModel().selectionChanged.connect(self._selection)
+        self.table.doubleClicked.connect(self._locate)
+        self.search.textChanged.connect(self._filter)
+
+    def _open_issues(self):
+        if not self._current():
+            self.reject()
+            return
+        self.pages.setCurrentIndex(1)
+        self._selection()
+        self.search.setFocus()
+
+    def _filter(self, text):
+        self.issues.filter(text)
+        self._selection()
+
+    def _selection(self):
+        rows = self.table.selectionModel().selectedRows()
+        key = self.issues.visible[rows[0].row()][1].key if rows else None
+        allowed = key in self.issues.nodes
+        self.locate.setEnabled(allowed)
+        hint = "箭头表示当前工程 → 配套文件。选择一行可定位。"
+        if not self.issues.visible:
+            hint = "未找到匹配的信号 ID。"
+        elif key is not None:
+            hint = ("当前工程 → 配套文件。定位将关闭工程管理。" if allowed else
+                    "当前工程无此信号，无法定位。")
+        self.hint.setText(f"{len(self.issues.visible)} / {len(self.issues.rows)} 项    {hint}")
+        return key if allowed else None
+
+    def _locate(self):
+        if not self._current():
+            self.reject()
+            return
+        key = self._selection()
+        if key is not None:
+            self.target = key
+            self.accept()
+
+    def _clear_results(self):
+        self.detail.clear()
+        self.issues.load((), None)
+        self.search.clear()
+        self.show_issues.setText("信号差异")
+        self.show_issues.setEnabled(False)
+        self.locate.setEnabled(False)
 
     def _current(self):
         return self.files.document is self.document and self.files.allowed("import")
@@ -119,7 +282,7 @@ class HandoffDialog(QDialog):
             self.paths[key] = path
         field.setText(path.name if path else "")
         clear.setEnabled(bool(path))
-        self.detail.clear()
+        self._clear_results()
         self.status.setText("文件已选择，等待核对" if self.paths else "请选择要核对的文件")
         self.start.setEnabled(bool(self.paths))
 
@@ -135,7 +298,7 @@ class HandoffDialog(QDialog):
         for _, pick, _, clear in self.choices:
             pick.setEnabled(False)
             clear.setEnabled(False)
-        self.detail.clear()
+        self._clear_results()
         self.status.setText("正在读取所选文件…")
         QThreadPool.globalInstance().start(self.job.run)
 
@@ -156,6 +319,10 @@ class HandoffDialog(QDialog):
             self.status.setText("无法完成检查，请重新选择文件")
             return
         warnings = {"需处理", "不匹配", "未通过", "请核对"}
+        if any(x.issues for x in findings):
+            self.issues.load(findings, self.document.project)
+            self.show_issues.setText(f"信号差异（{self.issues.rowCount()}）")
+            self.show_issues.setEnabled(True)
         count = sum(item.status in warnings for item in findings)
         self.status.setText(f"已核对 {len(self.paths)} 份文件，{count} 项需处理或确认" if count else
                             "已检查所选文件，请查看各项核对范围")
@@ -173,11 +340,12 @@ class HandoffDialog(QDialog):
         self.detail.moveCursor(QTextCursor.Start)
 
     def done(self, result):
+        self.guard.stop()
         if self.job:
             self.job.cancel.set()
             self.job = None
         self.paths.clear()
-        self.detail.clear()
+        self._clear_results()
         for _, _, field, _ in self.choices:
             field.clear()
         super().done(result)

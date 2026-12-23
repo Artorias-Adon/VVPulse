@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings, QThreadPool
+from PySide6.QtCore import QSettings, QThreadPool, QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from vvpulse.core import Node, Project, ProjectError, Runtime, Sample, Signal
@@ -331,6 +331,101 @@ class ProjectUI(unittest.TestCase):
         self.assertFalse(dialog.detail.toPlainText())
         self.assertFalse(window.files.dirty)
         dialog.close()
+
+    def _issues_dialog(self):
+        window = self.window(Runtime(project()))
+        parent = ProjectDialog(window.files)
+        self.addCleanup(parent.deleteLater)
+        dialog = HandoffDialog(parent)
+        changed = replace(project(), signals=(Signal("external", "a", "电压", "V"),))
+        changed.save(self.file)
+        dialog.show()
+        dialog._set(0, self.file)
+        dialog.start.click()
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
+        self.app.processEvents()
+        dialog.show_issues.click()
+        self.app.processEvents()
+        return window, dialog
+
+    def test_issues_search_external_and_clear(self):
+        window, dialog = self._issues_dialog()
+        self.assertEqual(dialog.issues.rowCount(), 2)
+        dialog.table.selectRow(0)
+        self.assertTrue(dialog.locate.isEnabled())
+        dialog.search.setText("EXT")
+        self.assertEqual(dialog.issues.rowCount(), 1)
+        self.assertFalse(dialog.locate.isEnabled())
+        dialog.table.selectRow(0)
+        self.assertIn("当前工程无此信号", dialog.hint.text())
+        self.assertFalse(dialog.locate.isEnabled())
+        dialog._locate()
+        self.assertTrue(dialog.isVisible())
+        dialog.search.setText("unknown")
+        self.assertEqual(dialog.issues.rowCount(), 0)
+        dialog.pages.setCurrentIndex(0)
+        dialog.choices[0][3].click()
+        self.assertFalse(dialog.issues.rows)
+        self.assertFalse(dialog.show_issues.isEnabled())
+        self.assertFalse(window.files.dirty)
+        dialog.close()
+
+    def test_issues_revoke_after_selection(self):
+        window, dialog = self._issues_dialog()
+        dialog.table.selectRow(0)
+        window.access.tighten("view")
+        dialog.locate.click()
+        self.assertIsNone(dialog.target)
+        self.assertFalse(dialog.isVisible())
+        self.assertFalse(dialog.issues.rows)
+
+    def test_locate_from_modal_review_with_new_frame_and_hidden_dock(self):
+        graph = replace(project(), nodes=(*project().nodes, Node("b", "电源", 200, 50)),
+                        signals=(*project().signals, Signal("other", "b", "电压", "V"),
+                                 Signal("target", "b", "电压", "V")))
+        window = self.window(Runtime(graph))
+        window.show()
+        parent = ProjectDialog(window.files)
+        self.addCleanup(parent.deleteLater)
+        parent.tabs.setCurrentWidget(parent.review)
+        parent.show()
+        runtime = Runtime(replace(graph), mode="replay")
+        runtime.apply([Sample("target", 3, 1)])
+        self.assertTrue(window.set_runtime(runtime))
+        window.navigation.search.setText("does-not-match")
+        window.signal_dock.hide()
+        window.layouts.set_focus(True)
+        replace(graph, signals=graph.signals[:-1]).save(self.file)
+
+        def pick():
+            dialog = self.app.activeModalWidget()
+            try:
+                dialog._set(0, self.file)
+                dialog.start.click()
+                QThreadPool.globalInstance().waitForDone(5000)
+                self.app.processEvents()
+                dialog.show_issues.click()
+                dialog.table.selectRow(0)
+                dialog.locate.click()
+            finally:
+                if dialog.isVisible():
+                    dialog.reject()
+
+        QTimer.singleShot(0, pick)
+        parent.pair_button.click()
+        self.app.processEvents()
+        self.assertFalse(parent.isVisible())
+        self.assertEqual(window.node_id, "b")
+        self.assertTrue(window.signal_dock.isVisible())
+        self.assertFalse(window.layouts.focus)
+        self.assertFalse(window.navigation.search.text())
+        index, = window.signals_view.selectedIndexes()
+        self.assertEqual(window.model.rows[index.row()].id, "target")
+        self.assertIs(window.runtime, runtime)
+        self.assertFalse(window.files.dirty)
+        previous = window.files.document
+        self.assertTrue(window.set_runtime(Runtime(project("替换"))))
+        self.assertFalse(window.locate_signal(previous, "v"))
 
     def test_pair_files_cancel_discards_pending_result(self):
         window = self.window(Runtime(project()))
