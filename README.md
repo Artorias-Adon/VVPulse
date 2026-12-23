@@ -1,5 +1,9 @@
 # VVPulse
 
+**开发自己的插件**　从[插件开发预览指南](docs/plugin-development.md)开始。使用独立 Python 环境创建插件、检查入口并在工作台验证。Windows 安装程序只接受同次构建的官方离线组件。
+
+维护者可在干净的 Git 工作树中用 Python 3.12、pip、setuptools 77.0.3 以上及 wheel，执行 `python -B packaging/developer/build.py`。产物为 `dist/developer/VVPulse-2.0.0.dev3-plugin-kit.zip`。打包脚本使用 Git 索引中的模块名单与工作树文件内容，构建前核对暂存及未暂存修改。已有同名 ZIP 时先保留旧版或换用新工作树。
+
 当前源码为 **2.0.0.dev3 开发版**。下方公开下载仍为 dev2。新版可从[工程管理](docs/projects.md)保存工程、恢复草稿和检查插件需求，支持[本机账户](docs/accounts.md)与[旧工程迁移](docs/migration.md)。已有工程可在插件中心选择 Recordings，点击「信任并打开面板」观察单个信号。详见[开发版说明](docs/releases/2.0.0.dev3.md)。
 
 **在同一个离线实验里画电路、编辑控制器、看设备读数。** 修改目标电压或控制参数，复算后可直接比较两次响应。选中一个时刻，波形、探针和设备图会一起更新。

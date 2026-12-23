@@ -49,6 +49,19 @@ class Plugin:
     _load: _Loader = field(repr=False)
     _entry: EntryPoint | None = field(default=None, repr=False)
 
+    def metadata(self):
+        """Entry-point declarations from the environment, never a trust decision."""
+        entry = self._entry
+        result = {"id": self.id, "distribution": None, "version": None, "entry": None}
+        if entry is not None:
+            try:
+                result["entry"] = entry.value
+                result["distribution"] = entry.dist.name
+                result["version"] = entry.dist.version
+            except (AttributeError, OSError, ValueError, KeyError):
+                pass
+        return result
+
     def matches_offline_package(self):
         """Recognize the expected local wheel, not merely an entry-point spelling."""
         entry = self._entry

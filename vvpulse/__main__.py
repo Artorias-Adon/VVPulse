@@ -124,6 +124,15 @@ def main(argv: Sequence[str] | None = None, *, installer=None) -> int:
     commands = parser.add_subparsers(dest="command")
     studio = commands.add_parser("open", help="打开工作台，可省略 open", allow_abbrev=False)
     _open_options(studio)
+    plugins = commands.add_parser("plugin", help="创建或检查 Python 插件", allow_abbrev=False)
+    actions = plugins.add_subparsers(dest="action", required=True)
+    actions.add_parser("list", help="仅列出可发现的入口元数据", allow_abbrev=False)
+    new = actions.add_parser("new", help="创建含示例和测试的新目录", allow_abbrev=False)
+    new.add_argument("id")
+    new.add_argument("--directory", help="目标目录，默认使用插件 ID")
+    check = actions.add_parser("check", help="默认仅检查入口元数据", allow_abbrev=False)
+    check.add_argument("id")
+    check.add_argument("--trust", action="store_true", help="信任并执行插件导入，检查接口与面板声明")
     for command, help_text in (("validate", "校验工程"), ("inspect", "输出设备图结构"),
                                ("manifest", "输出不含名称和配置的清单"), ("deps", "检查插件需求"),
                                ("migrate", "预览或另存 VVPhmi 工程结构")):
@@ -140,6 +149,14 @@ def main(argv: Sequence[str] | None = None, *, installer=None) -> int:
             not args[0].startswith("-") and args[0] not in commands.choices):
         args.insert(0, "open")
     options = parser.parse_args(args)
+    if options.command == "plugin":
+        from .plugin_dev import run as plugin_command
+        try:
+            result = plugin_command(options)
+        except (ValueError, OSError) as exc:
+            return _error(exc, True)
+        _output({"ok": True, **result}, True)
+        return 0
     if options.command == "migrate":
         return _migrate(options)
     if options.command != "open":

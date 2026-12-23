@@ -141,6 +141,10 @@ class PluginsDialog(QDialog):
             rows = min(6, len(self.providers))
             self.choices.setFixedHeight(min(218, rows * max(30, self.choices.sizeHintForRow(0)) + 16))
             layout.addWidget(self.choices)
+            self.source = _label("", "note")
+            self.source.setWordWrap(True)
+            self.source.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+            layout.addWidget(self.source)
             warning = _label("插件将以当前用户权限运行。请确认你信任该插件的来源。"
                              + ("普通打开可能替换当前工程和读数。面板使用当前工程，需插件支持。"
                                 if parent.runtime else ""), "warning")
@@ -203,6 +207,14 @@ class PluginsDialog(QDialog):
             disabled = not self.access.plugin_enabled(provider.id)
             self.choices.item(row).setText(("已停用  ·  " if disabled else "") + self.labels[row])
         selected = self.providers[index] if index >= 0 else None
+        meta = selected.metadata() if type(selected) is sdk.Plugin else {}
+        if meta.get("entry"):
+            def brief(value):
+                return " ".join(str(value or "未知").split())[:96]
+
+            self.source.setText(f"包  {brief(meta['distribution'])}  ·  {brief(meta['version'])}\n"
+                                f"入口  {brief(meta['entry'])}")
+        self.source.setVisible(bool(meta.get("entry")))
         allowed = selected is not None and self.access.permits("plugin", selected)
         self.launch.setEnabled(allowed)
         self.help_button.setEnabled(allowed)
@@ -253,7 +265,12 @@ class PluginsDialog(QDialog):
         help_box.setObjectName("plugins")
         help_box.setWindowTitle("安装可选插件")
         layout = QVBoxLayout(help_box)
-        layout.addWidget(_label("在源码根目录使用 Studio 的 Python 环境，按需安装并重启。", "note"))
+        layout.addWidget(_label("仅安装信任的包。使用运行 Studio 的 Python 环境，安装后重启。", "note"))
+        layout.addWidget(_label("自己的插件（开发包）", "heading"))
+        layout.addWidget(_label("python -m vvpulse plugin new my-meter\n"
+                                "python -m pip install -e ./my-meter\n"
+                                "python -m vvpulse plugin check my-meter", "command"))
+        layout.addWidget(_label("官方组件（在完整源码根目录运行）", "heading"))
         layout.addWidget(_commands(PLUGIN_USES))
         layout.addWidget(_button("关闭", help_box.reject), 0, Qt.AlignRight)
         help_box.exec()
