@@ -138,6 +138,21 @@ def make_icon(path):
     app.quit()
 
 
+def isolate_build_metadata(internal, work):
+    """Studio runs from source modules, not a pip install of the host.
+
+    PyInstaller may collect a different installed host's metadata, including
+    its local wheel URL and RECORD. Keep it outside the release tree. Studio's
+    licenses are staged separately by notices(); provider metadata stays intact.
+    """
+    for info in internal.glob("vvpulse-*.dist-info"):
+        if info.is_symlink() or not info.is_dir() or info.resolve() != info:
+            raise ValueError("Unexpected host metadata path")
+        info.rename(work / info.name)
+    if any(internal.rglob("direct_url.json")):
+        raise ValueError("Unexpected installation source in frozen runtime")
+
+
 def freeze(dist, work):
     plugins = dist / "components"
     manifest = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -167,7 +182,9 @@ def freeze(dist, work):
         "--paths", ROOT, "--distpath", dist, "--workpath", work, "--specpath", work,
         *options, launcher,
     ], cwd=ROOT, check=True)
-    help_files(dist / "VVPulse" / "_internal" / "vvpulse", "studio")
+    internal = dist / "VVPulse" / "_internal"
+    isolate_build_metadata(internal, work)
+    help_files(internal / "vvpulse", "studio")
 
 
 def multimedia_notices(host):

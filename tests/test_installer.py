@@ -22,6 +22,32 @@ launcher = runpy.run_path(str(WINDOWS / "launcher.py"))
 
 
 class InstallerTests(unittest.TestCase):
+    def test_frozen_studio_excludes_local_host_installation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            internal = work / "staged" / "_internal"
+            info = internal / f"vvpulse-{__version__}.dist-info"
+            info.mkdir(parents=True)
+            (info / "direct_url.json").write_text('{"url":"file:///X:/private/old.whl"}')
+            (info / "RECORD").write_text("direct_url.json,old-digest,123")
+            runtime = internal / "vvpulse"
+            runtime.mkdir()
+            (runtime / "asset").write_bytes(b"current")
+            build["isolate_build_metadata"](internal, work)
+            self.assertFalse(info.exists())
+            self.assertEqual((runtime / "asset").read_bytes(), b"current")
+
+    def test_other_local_install_metadata_blocks_packaging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            internal = work / "staged" / "_internal"
+            info = internal / "nested" / "other-1.dist-info"
+            info.mkdir(parents=True)
+            (info / "direct_url.json").touch()
+            with self.assertRaisesRegex(ValueError, "installation source"):
+                build["isolate_build_metadata"](internal, work)
+            self.assertTrue(info.exists())
+
     def test_local_probe_keeps_release_files_but_isolates_user_integration(self):
         script = runpy.run_path(str(WINDOWS / "check_install.py"))["test_script"]
         source = WINDOWS / "VVPulse.iss"
