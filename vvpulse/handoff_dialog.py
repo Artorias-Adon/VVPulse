@@ -8,7 +8,7 @@ from threading import Event
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QPlainTextEdit, QPushButton, QStackedWidget, QTableView, QVBoxLayout, QWidget,
 )
 
@@ -21,17 +21,51 @@ def _display(text):
 
 
 class _Issues(QAbstractTableModel):
-    headers = ("来源", "信号 ID", "当前设备 ID", "差异原因")
+    headers = ("来源", "信号 ID", "当前设备 ID", "差异与预览")
 
     def __init__(self, parent):
         super().__init__(parent)
         self.rows = self.visible = ()
         self.nodes = {}
+        self.candidates = {}
+        self.preview = {}
+        self.claimed = {}
 
     def load(self, findings, project):
         self.nodes = {s.id: s.node for s in project.signals} if findings else {}
         self.rows = tuple((item.subject, issue) for item in findings for issue in item.issues)
+        self.preview.clear()
+        self.claimed.clear()
+        self.candidates.clear()
+        for source, issue in self.rows:
+            peer = issue.external_only
+            if peer is not None:
+                self.candidates.setdefault((source, peer.node, peer.unit), {})[peer.id] = peer
         self.filter("")
+
+    def choices(self, row):
+        source, issue = self.visible[row]
+        local = issue.local_only
+        if local is None:
+            return {}
+        return self.candidates.get((source, local.node, local.unit), {})
+
+    def pair(self, row, target):
+        source, issue = self.visible[row]
+        if issue.local_only is None:
+            return
+        key = (source, issue.key)
+        if target is not None:
+            if target not in self.choices(row) or (source, target) in self.claimed:
+                return
+        previous = self.preview.pop(key, None)
+        if previous is not None:
+            del self.claimed[source, previous]
+        if target is not None:
+            self.preview[key] = target
+            self.claimed[source, target] = issue.key
+        # The reverse correspondence is shown on the external row, even after filtering.
+        self.dataChanged.emit(self.index(0, 3), self.index(len(self.visible) - 1, 3))
 
     def filter(self, text):
         self.beginResetModel()
@@ -54,7 +88,11 @@ class _Issues(QAbstractTableModel):
         if not index.isValid() or role not in (Qt.DisplayRole, Qt.ToolTipRole):
             return None
         source, issue = self.visible[index.row()]
-        if index.column() == 3 and issue.changes:
+        if index.column() == 3 and (source, issue.key) in self.preview:
+            text = "预览 → " + _display(self.preview[source, issue.key])
+        elif index.column() == 3 and (source, issue.key) in self.claimed:
+            text = "预览 ← " + _display(self.claimed[source, issue.key])
+        elif index.column() == 3 and issue.changes:
             text = "，".join(f"{kind}  {_display(a) or '未填写'} → {_display(b) or '未填写'}"
                              for kind, a, b in issue.changes)
         else:
@@ -199,6 +237,26 @@ class HandoffDialog(QDialog):
             QHeaderView::section {{ color: {t.ink}; background: {t.inset}; padding: 6px; border: none; }}
         """)
         layout.addWidget(self.table, 1)
+        self.pair_bar = QWidget()
+        pairing = QHBoxLayout(self.pair_bar)
+        pairing.setContentsMargins(0, 0, 0, 0)
+        pairing.addWidget(QLabel("配套图 ID"))
+        self.peers = QComboBox()
+        self.peers.setAccessibleName("预览配套图信号 ID")
+        self.peers.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.peers.setMinimumContentsLength(10)
+        pairing.addWidget(self.peers, 1)
+        self.pair_button = QPushButton("预览对应")
+        self.pair_button.setAutoDefault(False)
+        self.pair_button.clicked.connect(self._pair)
+        self.peers.currentIndexChanged.connect(lambda i: self.pair_button.setEnabled(i > 0))
+        pairing.addWidget(self.pair_button)
+        self.undo_pair = QPushButton("撤销对应")
+        self.undo_pair.setAutoDefault(False)
+        self.undo_pair.clicked.connect(lambda: self._pair(clear=True))
+        pairing.addWidget(self.undo_pair)
+        self.pair_bar.hide()
+        layout.addWidget(self.pair_bar)
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
@@ -240,8 +298,38 @@ class HandoffDialog(QDialog):
         elif key is not None:
             hint = ("当前工程 → 配套文件。定位将关闭工程管理。" if allowed else
                     "当前工程无此信号，无法定位。")
+        self.peers.clear()
+        self.pair_bar.hide()
+        if rows:
+            row = rows[0].row()
+            source, issue = self.issues.visible[row]
+            if issue.local_only is not None:
+                previous = self.issues.preview.get((source, key))
+                self.peers.addItem("已选 " + _display(previous) if previous else "请选择，不自动匹配")
+                for peer in self.issues.choices(row).values():
+                    if (source, peer.id) not in self.issues.claimed:
+                        self.peers.addItem(f"{_display(peer.id)}  ·  {_display(peer.name)}", peer.id)
+                paired = previous is not None
+                self.undo_pair.setEnabled(paired)
+                self.pair_bar.setVisible(paired or self.peers.count() > 1)
+                if self.peers.count() > 1:
+                    unit = _display(issue.local_only.unit) or "未填写"
+                    hint = f"同设备 · 单位 {unit}。请核实信号含义，预览不会修改文件。"
+                elif paired:
+                    hint = "已预览，可撤销。原文件未变。"
+                else:
+                    hint = "配套图中没有设备 ID 和单位均相同的未配对信号。"
         self.hint.setText(f"{len(self.issues.visible)} / {len(self.issues.rows)} 项    {hint}")
         return key if allowed else None
+
+    def _pair(self, *, clear=False):
+        if not self._current():
+            self.reject()
+            return
+        rows = self.table.selectionModel().selectedRows()
+        if rows and (clear or self.peers.currentIndex() > 0):
+            self.issues.pair(rows[0].row(), None if clear else self.peers.currentData())
+            self._selection()
 
     def _locate(self):
         if not self._current():
@@ -255,6 +343,8 @@ class HandoffDialog(QDialog):
     def _clear_results(self):
         self.detail.clear()
         self.issues.load((), None)
+        self.peers.clear()
+        self.pair_bar.hide()
         self.search.clear()
         self.show_issues.setText("信号差异")
         self.show_issues.setEnabled(False)

@@ -370,6 +370,67 @@ class ProjectUI(unittest.TestCase):
         self.assertFalse(window.files.dirty)
         dialog.close()
 
+    def test_manual_pairing_is_explicit_and_read_only(self):
+        window, dialog = self._issues_dialog()
+        original = self.file.read_bytes()
+        dialog.table.selectRow(0)
+        self.assertTrue(dialog.pair_bar.isVisible())
+        self.assertEqual(dialog.peers.count(), 2)
+        self.assertFalse(dialog.pair_button.isEnabled())
+        dialog.peers.setCurrentIndex(1)
+        dialog.pair_button.click()
+        self.assertEqual(dialog.issues.preview, {("设备图", "v"): "external"})
+        self.assertEqual(dialog.issues.data(dialog.issues.index(0, 3)), "预览 → external")
+        self.assertEqual(dialog.issues.data(dialog.issues.index(1, 3)), "预览 ← v")
+        dialog.search.setText("v")
+        dialog.table.selectRow(0)
+        dialog.undo_pair.click()
+        self.assertFalse(dialog.issues.preview)
+        self.assertEqual(dialog.peers.count(), 2)
+        dialog.peers.setCurrentIndex(1)
+        dialog.pair_button.click()
+        dialog._set(0, None)
+        self.assertFalse(dialog.issues.preview)
+        self.assertFalse(dialog.issues.candidates)
+        self.assertFalse(dialog.issues.claimed)
+        self.assertEqual(dialog.peers.count(), 0)
+        self.assertFalse(window.files.dirty)
+        self.assertEqual(self.file.read_bytes(), original)
+        dialog.close()
+
+    def test_pairing_refuses_revoked_access(self):
+        window, dialog = self._issues_dialog()
+        dialog.table.selectRow(0)
+        dialog.peers.setCurrentIndex(1)
+        window.access.tighten("view")
+        dialog.pair_button.click()
+        self.assertFalse(dialog.isVisible())
+        self.assertFalse(dialog.issues.preview)
+        self.assertIsNone(dialog.target)
+
+    def test_pairing_excludes_existing_mismatched_and_claimed_ids(self):
+        from vvpulse.handoff import inspect_files
+        current = replace(project(), signals=tuple(Signal(i, "a", "U", "V") for i in ("v", "u", "kept")))
+        foreign = replace(current, nodes=(*current.nodes, Node("b", "B", 0, 0)),
+                          signals=(Signal("kept", "a", "U", "V"), Signal("new", "a", "U", "V"),
+                                   Signal("amps", "a", "U", "A"), Signal("other", "b", "U", "V")))
+        foreign.save(self.file)
+        window = self.window(Runtime(current))
+        parent = ProjectDialog(window.files)
+        self.addCleanup(parent.deleteLater)
+        dialog = HandoffDialog(parent)
+        model = dialog.issues
+        model.load(inspect_files(current, graph=self.file), current)
+        self.assertEqual(list(model.choices(0)), ["new"])
+        model.pair(0, "new")
+        model.pair(1, "new")
+        model.pair(0, "amps")
+        self.assertEqual(model.preview, {("设备图", "v"): "new"})
+        model.pair(0, None)
+        model.pair(1, "new")
+        self.assertEqual(model.preview, {("设备图", "u"): "new"})
+        dialog.close()
+
     def test_issues_revoke_after_selection(self):
         window, dialog = self._issues_dialog()
         dialog.table.selectRow(0)

@@ -30,7 +30,7 @@ from .workspace_theme import current_theme, surface
 
 MODES = {"offline": "离线", "live": "实时", "replay": "回放", "simulation": "仿真"}
 
-    
+
 class _Permissions(QDialog):
     def __init__(self, parent):
         super().__init__(parent)

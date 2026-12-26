@@ -22,6 +22,28 @@ launcher = runpy.run_path(str(WINDOWS / "launcher.py"))
 
 
 class InstallerTests(unittest.TestCase):
+    def test_local_probe_keeps_release_files_but_isolates_user_integration(self):
+        script = runpy.run_path(str(WINDOWS / "check_install.py"))["test_script"]
+        source = WINDOWS / "VVPulse.iss"
+        stage = Path("build") / "staged"
+        target = Path("build") / "test install"
+        isolated = script(source, stage, target)
+        self.assertIn("AppId=VVPulse.Test.", isolated)
+        self.assertIn("CreateUninstallRegKey=no", isolated)
+        self.assertIn(f"DefaultDirName={target}", isolated)
+        self.assertIn("OutputDir=.", isolated)
+        self.assertNotIn("{userprograms}", isolated)
+        self.assertNotIn("VVPulse.Studio.Preview", isolated)
+        release = source.read_text("utf-8-sig")
+        expected = release.split("[Types]")[1].split("[Icons]")[0]
+        self.assertEqual(isolated.split("[Types]")[1].split("[Icons]")[0],
+                         expected.replace(r"..\..\dist\windows", str(stage)))
+        with tempfile.TemporaryDirectory() as tmp:
+            changed = Path(tmp) / "new.iss"
+            changed.write_text(release + "\n[Run]\n", "utf-8")
+            with self.assertRaises(ValueError):
+                script(changed, stage, target)
+
     def test_release_versions_and_plugin_licenses_match(self):
         self.assertEqual(build["VERSION"], __version__)
         self.assertIn(f'#define PreviewVersion "{__version__}"', (WINDOWS / "VVPulse.iss").read_text("utf-8"))

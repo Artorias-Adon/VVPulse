@@ -10,7 +10,7 @@ from io import StringIO
 from pathlib import Path
 import stat
 
-from .core import Project, ProjectError, Sample
+from .core import Project, ProjectError, Sample, Signal
 from .project_files import MAX_BYTES, _json, _plain, checked_path
 
 CSV_LIMIT = 16 * 1024**2
@@ -22,6 +22,8 @@ class SignalIssue:
     key: str = field(repr=False)
     reason: str
     changes: tuple[tuple[str, str, str], ...] = field(default=(), repr=False)
+    local_only: Signal | None = field(default=None, repr=False)
+    external_only: Signal | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -69,7 +71,7 @@ def _difference(project, other, subject):
         peer = right.get(key)
         if peer is None:
             counts["缺少信号"] += 1
-            issues.append(SignalIssue(key, "对方图中缺少此信号"))
+            issues.append(SignalIssue(key, "对方图中缺少此信号", local_only=signal))
             continue
         reasons = []
         values = []
@@ -86,7 +88,7 @@ def _difference(project, other, subject):
     for key in right:
         if key not in left:
             counts["额外信号"] += 1
-            issues.append(SignalIssue(key, "仅对方图中存在"))
+            issues.append(SignalIssue(key, "仅对方图中存在", external_only=right[key]))
     changes = [f"{label} {n} 路" for label, n in counts.items()]
     if {n.id: n.kind for n in project.nodes} != {n.id: n.kind for n in other.nodes}:
         changes.append("设备 ID 或类型不同")

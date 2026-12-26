@@ -78,6 +78,12 @@ python -B packaging/windows/make_components.py
 
 在 GitHub 的 Actions 页选择 **Windows preview installer**，点击 **Run workflow**，选择要构建的分支并运行。任务在 Windows 托管环境检查 ISCC，缺少编译器会明确失败。工作流只在该临时环境中静默验证默认安装、选装全部插件、模拟 dev1 旧元数据残留、缩减到仅教学插件及卸载，还会检查离线组件添加、移除和无关文件保留。成功后从该次运行的 Artifacts 下载构建产物。工作流不会自动创建 Release。
 
+## 本机隔离安装检查
+
+完成本地构建后，在仓库根目录运行 `python -B packaging/windows/check_install.py (Get-Command ISCC.exe).Source`。请只使用自己信任的构建目录和编译器。脚本会编译测试专用安装程序并实际运行安装与卸载。测试使用随机应用标识、临时安装目录，不创建开始菜单快捷方式和卸载注册表项。原安装程序及校验表保持不变。
+
+覆盖仅工作台、全部组件、自定义缩减、旧版组件元数据模拟、离线包增装、取消、损坏包以及重装后无关文件保留。正式安装器的系统集成、真实旧版升级及干净机器测试仍需分别验证。
+
 ## 分发检查
 
 项目与随附插件采用 GPL-3.0-or-later。安装目录中的 `licenses` 包含 GPLv3、LGPLv3 全文、Python 许可、PyInstaller 许可和引导程序例外。请查阅同目录下的 `THIRD-PARTY-NOTICES.md` 和 `components.txt`，了解 Qt、PySide6 与 Shiboken6 对应版本的源码获取和库文件替换方法。源码仓库中也可查阅[第三方声明](../THIRD-PARTY-NOTICES.md)。
