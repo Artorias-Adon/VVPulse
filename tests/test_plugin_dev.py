@@ -33,6 +33,12 @@ class PluginDevelopment(unittest.TestCase):
             result = self.cli("new", "demo-meter", "--directory", str(root))
             meta = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"]
             self.assertEqual(meta["dependencies"], [f"vvpulse=={__version__}"])
+            self.assertEqual(meta["license"], "GPL-3.0-or-later")
+            self.assertEqual(meta["version"], "0.1.0")
+            self.assertEqual(meta["name"], "vvp-ext-demo-meter")
+            for path in ("README.md", "CHANGELOG.md", "LICENSE", "docs/usage.md",
+                         "examples/sample.json", "tests/test_contract.py", "test_meter.py"):
+                self.assertGreater((root / path).stat().st_size, 0)
             self.assertEqual(meta["entry-points"][sdk.GROUP],
                              {"demo-meter": "vvp_ext_demo_meter:provider"})
             src = root / (result["module"] + ".py")
@@ -47,9 +53,24 @@ class PluginDevelopment(unittest.TestCase):
     def test_invalid_project_names_never_write(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "output"
-            for name in ("../x", "recordings", "9bad", "a--b", "Mixed", "a\n", "x" * 49, "a.b"):
+            for name in ("../x", "recordings", "vvpulse-core", "9bad", "a--b", "Mixed",
+                         "a\n", "x" * 49, "a.b"):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     scaffold(name, root)
+            self.assertFalse(root.exists())
+
+    def test_longest_identifier_is_preserved_and_registry_is_not_required(self):
+        with tempfile.TemporaryDirectory() as temp:
+            name = "a-" + "b" * 46
+            result = scaffold(name, Path(temp) / "template")
+            self.assertEqual(result["module"], "vvp_ext_a_" + "b" * 46)
+
+    def test_scaffold_license_failure_does_not_create_project(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "template"
+            with patch("vvpulse.plugin_dev._license_text", side_effect=ValueError("license")):
+                with self.assertRaises(ValueError):
+                    scaffold("demo-volt", root)
             self.assertFalse(root.exists())
 
     def test_cli_reads_metadata_only_until_explicit_trust(self):

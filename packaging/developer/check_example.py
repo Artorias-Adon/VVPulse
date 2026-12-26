@@ -30,10 +30,22 @@ class Example(unittest.TestCase):
         self.assertIn("12.5 V", label.text())
         host.apply_samples([Sample("voltage", 13.0, 2000)])
         self.assertIn("13.0 V", label.text())
+        host.apply_samples([Sample("voltage", 0, 3000, "unknown")])
+        self.assertIn("0.0 V", label.text())
+        self.assertIn("unknown", label.text())
+        host.apply_samples([Sample("voltage", False, 4000, "test")])
+        self.assertIn("False V", label.text())
         self.assertTrue(host.set_runtime(Runtime(host.runtime.project, mode="replay")))
         self.assertIn("未采样", label.text())
         session.close()
         self.assertFalse(session.active)
+        self.assertFalse(host.panels.sessions)
+        host.panels.open(plugin)
+        reopened = host.panels.sessions["lab-meter", "meter"]
+        host.access.tighten("view")
+        host.panels.prune()
+        app.processEvents()
+        self.assertFalse(reopened.active)
         self.assertFalse(host.panels.sessions)
 
 

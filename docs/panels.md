@@ -1,5 +1,7 @@
 # 在 Studio 中提供插件面板
 
+[插件开发规范 v0.1](plugin-standard.md) · [开发包上手](plugin-development.md) · [任务库](plugin-tasks/README.md) · [贡献指南](../CONTRIBUTING.md)
+
 用户先打开工程，再从插件中心选择「信任并打开面板」。普通「信任并打开」仍调用提供方的 `open(parent)`。可参考 [Recordings 入口](../plugins/recordings/vvpulse_recordings/__init__.py)与[信号观察控件](../plugins/recordings/vvpulse_recordings/preview.py)。
 
 ## 声明与首次渲染

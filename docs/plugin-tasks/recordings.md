@@ -1,6 +1,6 @@
 # Recordings 插件任务书
 
-[返回任务总清单](README.md)
+[返回任务总清单](README.md) · [规范 v0.1](../plugin-standard.md) · [任务模板](../plugin-task-template.md) · [面板契约](../panels.md)
 
 以下为 dev3 目标集成要求。先完成独立算法与合成数据测试，再在具备相应接口的工作台上验证。三个功能共用 Recordings 的授权与 CSV 解析，不新增发行组件或修改工程格式。
 

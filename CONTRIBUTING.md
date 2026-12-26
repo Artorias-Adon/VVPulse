@@ -1,5 +1,7 @@
 # 参与 VVPulse 开发
 
+插件协作先读[插件开发规范 v0.1](docs/plugin-standard.md)，再查[登记与发布](docs/plugin-registry.md)、[开发包](docs/plugin-development.md)、[面板契约](docs/panels.md)和[任务库](docs/plugin-tasks/README.md)。计划确认前只读。本体功能冻结期间不接入新业务功能。
+
 请先阅读[工程与插件接口](docs/architecture.md)。如果改动涉及工程格式、数据语义或插件兼容性，请说明旧工程怎样打开、现有插件会受到什么影响，以及失败时如何恢复。
 
 ## 本地开发

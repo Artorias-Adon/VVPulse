@@ -46,6 +46,7 @@ def main():
     if args.command == "test":
         run("-m", "vvpulse", "plugin", "check", "lab-meter", "--trust")
         run("example/test_meter.py")
+        run("-m", "unittest", "discover", "-s", "example/tests", "-v")
         run("check_example.py")
     elif args.command == "list":
         run("-m", "vvpulse", "plugin", "list")
