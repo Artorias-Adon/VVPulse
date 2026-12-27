@@ -22,6 +22,22 @@ launcher = runpy.run_path(str(WINDOWS / "launcher.py"))
 
 
 class InstallerTests(unittest.TestCase):
+    def test_freezer_does_not_inherit_build_machine_tool_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            windows = Path(tmp).resolve() / "Windows"
+            tools = str(windows.parent / "unrelated tools")
+            with patch.dict(os.environ, {"SystemRoot": str(windows), "PATH": tools}):
+                env = build["freeze_environment"]()
+                self.assertEqual(os.environ["PATH"], tools)
+                self.assertEqual(env["PATH"].split(os.pathsep), [
+                    str(Path(sys.executable).parent), str(windows / "System32"), str(windows)])
+                self.assertEqual(sum(k.upper() == "PATH" for k in env), 1)
+
+    def test_freezer_refuses_relative_system_path(self):
+        with patch.dict(os.environ, {"SystemRoot": "relative"}):
+            with self.assertRaisesRegex(ValueError, "SystemRoot"):
+                build["freeze_environment"]()
+
     def test_frozen_studio_excludes_local_host_installation(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()

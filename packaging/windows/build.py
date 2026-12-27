@@ -153,6 +153,17 @@ def isolate_build_metadata(internal, work):
         raise ValueError("Unexpected installation source in frozen runtime")
 
 
+def freeze_environment():
+    """Keep PyInstaller from picking up unrelated tools' runtime DLLs via PATH."""
+    env = {key: value for key, value in os.environ.items() if key.upper() != "PATH"}
+    windows = Path(os.environ["SystemRoot"])
+    if not windows.is_absolute():
+        raise ValueError("SystemRoot must be an absolute path")
+    env["PATH"] = os.pathsep.join(map(str, (Path(sys.executable).parent,
+                                          windows / "System32", windows)))
+    return env
+
+
 def freeze(dist, work):
     plugins = dist / "components"
     manifest = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -181,7 +192,7 @@ def freeze(dist, work):
         "--log-level", "INFO", "--name", "VVPulse", "--icon", icon,
         "--paths", ROOT, "--distpath", dist, "--workpath", work, "--specpath", work,
         *options, launcher,
-    ], cwd=ROOT, check=True)
+    ], cwd=ROOT, env=freeze_environment(), check=True)
     internal = dist / "VVPulse" / "_internal"
     isolate_build_metadata(internal, work)
     help_files(internal / "vvpulse", "studio")
