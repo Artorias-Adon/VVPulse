@@ -84,12 +84,12 @@ jobs:
             Invoke-PreviewProcess $exe (@('--check-components') + $components)
             $env:VVPULSE_BUILD_CHECK = '1'
             Invoke-PreviewProcess $exe @('--check-preview')
-            # Seed only the known dev1, dev2 and dev3 wheel metadata names. Exercise both a
+            # Seed only the known dev1, dev2, dev3 and RC1 wheel metadata names. Exercise both a
             # retained component and the ones removed by the same upgrade.
             $oldFiles = @('METADATA','WHEEL','RECORD','top_level.txt','entry_points.txt','licenses/LICENSE')
             foreach ($name in $components) {
-              foreach ($version in @('dev1', 'dev2', 'dev3')) {
-                $old = Join-Path $pluginDir "vvpulse_$name-2.0.0.$version.dist-info"
+              foreach ($version in @('2.0.0.dev1', '2.0.0.dev2', '2.0.0.dev3', '2.0.0rc1')) {
+                $old = Join-Path $pluginDir "vvpulse_$name-$version.dist-info"
                 [IO.Directory]::CreateDirectory((Join-Path $old 'licenses')) | Out-Null
                 foreach ($relative in $oldFiles) {
                   Set-Content -LiteralPath (Join-Path $old $relative) -Value "$version fixture" -NoNewline
@@ -100,12 +100,12 @@ jobs:
             Set-Content -LiteralPath $unknown -Value 'Retain this upgrade fixture' -NoNewline
             Invoke-PreviewProcess $setup ($options + '/TYPE=custom' + '/COMPONENTS=studio,teaching')
             foreach ($name in $components) {
-              foreach ($version in @('dev1', 'dev2', 'dev3')) {
-                $old = Join-Path $pluginDir "vvpulse_$name-2.0.0.$version.dist-info"
+              foreach ($version in @('2.0.0.dev1', '2.0.0.dev2', '2.0.0.dev3', '2.0.0rc1')) {
+                $old = Join-Path $pluginDir "vvpulse_$name-$version.dist-info"
                 foreach ($relative in $oldFiles) {
                   if (Test-Path -LiteralPath (Join-Path $old $relative)) { throw "Stale $version file: $name/$relative" }
                 }
-                if (($name -ne 'simulation' -or $version -ne 'dev1') -and (Test-Path -LiteralPath $old)) {
+                if (($name -ne 'simulation' -or $version -ne '2.0.0.dev1') -and (Test-Path -LiteralPath $old)) {
                   throw "Stale $version directory: $name"
                 }
               }

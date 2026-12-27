@@ -55,6 +55,7 @@ class InstallerTests(unittest.TestCase):
     def test_release_version_matches_installer_and_host(self):
         host = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]
         self.assertEqual(host["version"], __version__)
+        self.assertEqual(host["license"], "MIT")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             build["write_removal_list"](root / "components")
@@ -117,7 +118,7 @@ class InstallerTests(unittest.TestCase):
             project = tomllib.loads((source / "pyproject.toml").read_text("utf-8"))["project"]
             self.assertEqual(project["version"], __version__)
             self.assertEqual(project["dependencies"], [f"vvpulse=={__version__}"])
-            self.assertEqual(project["license"], "GPL-3.0-or-later")
+            self.assertEqual(project["license"], "MIT")
             self.assertEqual((source / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
     def test_preview_upgrade_only_removes_known_wheel_files_then_empty_directories(self):
@@ -131,7 +132,7 @@ class InstallerTests(unittest.TestCase):
             entries = (root / "upgrade-components.iss").read_text("ascii").splitlines()
         expected = []
         for name in COMPONENT_IDS:
-            for version in ("2.0.0.dev1", "2.0.0.dev2", "2.0.0.dev3"):
+            for version in ("2.0.0.dev1", "2.0.0.dev2", "2.0.0.dev3", "2.0.0rc1"):
                 folder = rf"{{app}}\user-plugins\vvpulse_{name}-{version}.dist-info"
                 for known in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", r"licenses\LICENSE"):
                     expected.append(f'Type: files; Name: "{folder}\\{known}"')
@@ -180,7 +181,9 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((folder / "LGPL-3.0-only.txt").read_text("utf-8"),
                              (ROOT / "LICENSES/LGPL-3.0-only.txt").read_text("utf-8"))
             self.assertEqual((folder / "GPL-3.0.txt").read_text("utf-8"),
-                             (ROOT / "LICENSE").read_text("utf-8"))
+                             (ROOT / "LICENSES/GPL-3.0.txt").read_text("utf-8"))
+            self.assertEqual((folder / "VVPulse.txt").read_bytes(), (ROOT / "LICENSE").read_bytes())
+            self.assertTrue((folder / "VVPulse.txt").read_text("utf-8").startswith("MIT License"))
             versions = (folder / "components.txt").read_text("utf-8")
             self.assertIn("_internal/PySide6/Qt6Core.dll", versions)
             self.assertNotIn(tmp, versions)

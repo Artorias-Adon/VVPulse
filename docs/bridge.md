@@ -31,4 +31,4 @@ Bridge 可按需查看同一台电脑、同一系统账户下的 VVPhmi 缓存�
 
 ## 协议来源
 
-与 [VVPhmi 本机 AI Agent](https://github.com/Artorias-Adon/VVVPrefect-elec-Tools/blob/main/docs/agent.md) 的公开 v1 信封兼容。本地端点命名、Windows 账户检查和分段等待逻辑改编自 Artorias-Adon 的 [local_agent.py](https://github.com/Artorias-Adon/VVVPrefect-elec-Tools/blob/main/icomm/api/local_agent.py)，保留 [GNU GPL v3 许可](../plugins/bridge/LICENSE)。插件运行和自动测试均无需导入旧版代码。
+与 [VVPhmi 本机 AI Agent](https://github.com/Artorias-Adon/VVVPrefect-elec-Tools/blob/main/docs/agent.md) 的公开 v1 信封兼容。本地端点命名、Windows 账户检查和分段等待逻辑改编自 Artorias-Adon 的 [local_agent.py](https://github.com/Artorias-Adon/VVVPrefect-elec-Tools/blob/main/icomm/api/local_agent.py)，原作者另行授权本项目中的改编部分采用 [MIT 许可](../plugins/bridge/LICENSE)，原项目的许可不变。插件运行和自动测试均无需导入旧版代码。

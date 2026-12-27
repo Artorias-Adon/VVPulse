@@ -1,12 +1,12 @@
 # VVPulse Windows 开发预览版 · 第三方声明
 
-VVPulse 及随附的可选插件采用 GPL-3.0-or-later。上游代码及二进制文件的版权属于各自权利人。安装目录下的 `licenses/components.txt` 记录构建环境中使用的版本、Qt 系列源码标签链接和实际打包的 DLL、Python 扩展文件相对路径。版本清单与下列说明应一并阅读。
+从 2.0.0rc2 起，VVPulse 自有源码、六个官方插件及模板采用 MIT，见仓库 LICENSE 与安装目录 licenses/VVPulse.txt。历史发行包保留原许可。MIT 不覆盖第三方库或整个组合发行物。上游代码及二进制文件的版权属于各自权利人。安装目录下的 `licenses/components.txt` 记录构建环境中使用的版本、Qt 系列源码标签链接和实际打包的 DLL、Python 扩展文件相对路径。版本清单与下列说明应一并阅读。
 
 ## Qt、PySide6 和 Shiboken6
 
 本程序使用 The Qt Company Ltd. 及贡献者开发的 Qt 6、Qt for Python 的 PySide6 绑定及 Shiboken6 运行库，按开源许可分发。对于可按 LGPLv3 使用的核心库和绑定，采用 LGPL-3.0-only。Qt 模块有不同的许可条款。若清单包含 `Qt6VirtualKeyboard.dll` 或对应的虚拟键盘插件，按 [Qt Virtual Keyboard 的 GPLv3 条款](https://doc.qt.io/qt-6/qtvirtualkeyboard-index.html#licenses-and-attributions) 处理。项目不会因 wheel 附带商业许可说明而向用户授予商业授权。
 
-- 源码仓库的 `LICENSE` 与 `LICENSES/LGPL-3.0-only.txt` 分别是 GPLv3 和 LGPLv3 全文。安装目录中的对应文件为 `licenses/GPL-3.0.txt` 和 `licenses/LGPL-3.0-only.txt`。LGPLv3 的附加条款与 GPLv3 一起阅读。LGPLv3 原文取自 CMake 4.4 发行包随附的 `Licenses/LGPLv3.txt`，可对照 [SPDX 许可文本](https://spdx.org/licenses/LGPL-3.0-only.html)。
+- 源码仓库的 `LICENSES/GPL-3.0.txt` 与 `LICENSES/LGPL-3.0-only.txt` 分别是 GPLv3 和 LGPLv3 全文。安装目录中的对应文件为 `licenses/GPL-3.0.txt` 和 `licenses/LGPL-3.0-only.txt`。LGPLv3 的附加条款与 GPLv3 一起阅读。LGPLv3 原文取自 CMake 4.4 发行包随附的 `Licenses/LGPLv3.txt`，可对照 [SPDX 许可文本](https://spdx.org/licenses/LGPL-3.0-only.html)。
 - 上游资料包括 [Qt 许可与模块例外](https://doc.qt.io/qt-6/licensing.html)、[Qt for Python 第三方声明](https://doc.qt.io/qtforpython-6/licenses.html) 与 [Qt 对开源分发的说明](https://www.qt.io/development/open-source-lgpl-obligations)。Qt 及其插件所含第三方代码可能另有许可和声明。
 
 ### 获取对应版本的上游源码
@@ -24,7 +24,7 @@ VVPulse 及随附的可选插件采用 GPL-3.0-or-later。上游代码及二进�
 
 ## Qt PDF 和 Windows 运行库
 
-RC1 构建时，Qt 图像格式插件 qpdf.dll 可能带入 Qt6Pdf.dll。构建脚本比对后者与安装的 PySide6-Pdf 文件，实际版本见 components.txt。PySide6-Pdf 的包版本含独立修订号，不直接当作 Qt 主仓库标签。发行复核需包含 [Qt PDF](https://doc.qt.io/qt-6/qtpdf-index.html) 和 [Qt WebEngine 第三方代码](https://doc.qt.io/qt-6/qtwebengine-licensing.html) 的对应源码、构建配置、许可证和归属。Python 解释器附带的 OpenSSL、libffi 和运行时库需分别对照来源版本及许可。此说明不代替上游许可文件。
+RC2 构建时，Qt 图像格式插件 qpdf.dll 可能带入 Qt6Pdf.dll。构建脚本比对后者与安装的 PySide6-Pdf 文件，实际版本见 components.txt。PySide6-Pdf 的包版本含独立修订号，不直接当作 Qt 主仓库标签。发行复核需包含 [Qt PDF](https://doc.qt.io/qt-6/qtpdf-index.html) 和 [Qt WebEngine 第三方代码](https://doc.qt.io/qt-6/qtwebengine-licensing.html) 的对应源码、构建配置、许可证和归属。Python 解释器附带的 OpenSSL、libffi 和运行时库需分别对照来源版本及许可。此说明不代替上游许可文件。
 
 Windows 构建仅给冻结进程提供解释器与系统路径。若检测到额外的应用本地 UCRT 文件，构建将停止以待核对。不要从其他工具的目录手动补 DLL，不自动删除旧安装目录中的未知文件。
 

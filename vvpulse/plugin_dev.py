@@ -20,7 +20,7 @@ name = "vvp-ext-@id@"
 version = "0.1.0"
 description = "VVPulse 离线合成仪表示例"
 readme = "README.md"
-license = "GPL-3.0-or-later"
+license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["vvpulse==@version@"]
@@ -112,7 +112,7 @@ if __name__ == "__main__":
 
 _README = '''# 示例仪表 · @id@
 
-vvp-ext-@id@ 0.1.0，GPL-3.0-or-later。适配 VVPulse @version@ 同版 Python 开发包。
+vvp-ext-@id@ 0.1.0，MIT。适配 VVPulse @version@ 同版 Python 开发包。
 普通打开生成一条合成读数，面板观察当前工程的第一路信号。详见[使用说明](docs/usage.md)。
 
 先审阅源码，再从本目录使用独立开发环境的 python 执行以下命令。
@@ -184,7 +184,7 @@ def _license_text():
     from importlib.metadata import distribution, PackageNotFoundError
 
     source = Path(__file__).resolve().parents[1] / "LICENSE"
-    digest = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    digest = "6819c1840c41049d706abd0e1fa6c3b9d282ca0d773c66e5c9bb93bcb1532844"
     if (source.parent / "pyproject.toml").is_file() and source.is_file():
         text = source.read_text("utf-8")
     else:

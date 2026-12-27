@@ -56,7 +56,7 @@ def stage_plugins(dest, work):
         project = tomllib.loads((source / "pyproject.toml").read_text("utf-8"))["project"]
         if (project["name"] != f"vvpulse-{name}" or project["version"] != VERSION
                 or project["dependencies"] != [f"vvpulse=={VERSION}"]
-                or project["license"] != "GPL-3.0-or-later"
+                or project["license"] != "MIT"
                 or (source / "LICENSE").read_bytes() != (ROOT / "LICENSE").read_bytes()):
             raise ValueError(f"Unexpected release metadata or license for {name}")
         target = work / name
@@ -105,7 +105,7 @@ def write_removal_list(dest):
     uninstall = []
     for name in PLUGINS:
         # Pin the known older wheel paths independently of future wheel layouts.
-        for version in ("2.0.0.dev1", "2.0.0.dev2", "2.0.0.dev3"):
+        for version in ("2.0.0.dev1", "2.0.0.dev2", "2.0.0.dev3", "2.0.0rc1"):
             previous = rf"{{app}}\user-plugins\vvpulse_{name}-{version}.dist-info"
             for file in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", r"licenses\LICENSE"):
                 upgrade.append(f'Type: files; Name: "{previous}\\{file}"')
@@ -236,7 +236,8 @@ def notices(host):
     folder = host / "licenses"
     folder.mkdir()
     for source, target, checksum in (
-        (ROOT / "LICENSE", "GPL-3.0.txt",
+        (ROOT / "LICENSE", "VVPulse.txt", "6819c1840c41049d706abd0e1fa6c3b9d282ca0d773c66e5c9bb93bcb1532844"),
+        (ROOT / "LICENSES" / "GPL-3.0.txt", "GPL-3.0.txt",
          "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"),
         (ROOT / "LICENSES" / "LGPL-3.0-only.txt", "LGPL-3.0-only.txt",
          "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"),
@@ -246,11 +247,10 @@ def notices(host):
         if hashlib.sha256(normalized).hexdigest() != checksum:
             raise ValueError(f"Unexpected standard license text: {source.name}")
         (folder / target).write_bytes(normalized)
-    shutil.copyfile(ROOT / "LICENSE", folder / "VVPulse.txt")
     shutil.copyfile(ROOT / "THIRD-PARTY-NOTICES.md", folder / "THIRD-PARTY-NOTICES.md")
     shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", folder / "Python.txt")
     qt = qVersion()
-    versions = [f"VVPulse {VERSION} GPL-3.0-or-later", f"Python {sys.version.split()[0]}",
+    versions = [f"VVPulse {VERSION} MIT", f"Python {sys.version.split()[0]}",
                 f"Qt {qt}", f"https://code.qt.io/cgit/qt/qt5.git/tree/?h=v{qt}"]
     versions.extend(multimedia_notices(host))
     pdf = list((host / "_internal").rglob("Qt6Pdf.dll"))

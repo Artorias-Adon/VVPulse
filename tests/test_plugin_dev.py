@@ -33,7 +33,9 @@ class PluginDevelopment(unittest.TestCase):
             result = self.cli("new", "demo-meter", "--directory", str(root))
             meta = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"]
             self.assertEqual(meta["dependencies"], [f"vvpulse=={__version__}"])
-            self.assertEqual(meta["license"], "GPL-3.0-or-later")
+            self.assertEqual(meta["license"], "MIT")
+            self.assertEqual((root / "LICENSE").read_text("utf-8"),
+                             (Path(__file__).resolve().parents[1] / "LICENSE").read_text("utf-8"))
             self.assertEqual(meta["version"], "0.1.0")
             self.assertEqual(meta["name"], "vvp-ext-demo-meter")
             for path in ("README.md", "CHANGELOG.md", "LICENSE", "docs/usage.md",

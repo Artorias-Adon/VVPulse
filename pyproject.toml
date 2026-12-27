@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vvpulse"
-version = "2.0.0rc1"
+version = "2.0.0rc2"
 description = "VVPulse Studio and a headless signal project runtime"
 requires-python = ">=3.11"
-license = "GPL-3.0-or-later"
+license = "MIT"
 license-files = ["LICENSE"]
 dependencies = ["PySide6>=6.6,<7"]
 

@@ -67,7 +67,7 @@ def build():
         folder = Path(temp) / name
         source = folder / "source"
         for relative in [*tracked, "pyproject.toml", "LICENSE", "THIRD-PARTY-NOTICES.md",
-                         "LICENSES/LGPL-3.0-only.txt", "vvpulse/help/index.json",
+                         "LICENSES/GPL-3.0.txt", "LICENSES/LGPL-3.0-only.txt", "vvpulse/help/index.json",
                          "vvpulse/help/intro.mp4", "vvpulse/help/overview.png"]:
             target = source / relative
             target.parent.mkdir(exist_ok=True, parents=True)

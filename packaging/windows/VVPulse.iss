@@ -1,5 +1,5 @@
 ﻿#define Stage "..\..\dist\windows"
-#define PreviewVersion "2.0.0rc1"
+#define PreviewVersion "2.0.0rc2"
 
 [Setup]
 AppId=VVPulse.Studio.Preview

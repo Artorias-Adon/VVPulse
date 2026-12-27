@@ -80,9 +80,9 @@ def check(stage, scratch, compiler):
 
     # Simulate metadata from previous preview wheels, including one unrelated note.
     old = []
-    for version in ("dev1", "dev2", "dev3"):
+    for version in ("2.0.0.dev1", "2.0.0.dev2", "2.0.0.dev3", "2.0.0rc1"):
         for name in COMPONENT_IDS:
-            root = plugins / f"vvpulse_{name}-2.0.0.{version}.dist-info"
+            root = plugins / f"vvpulse_{name}-{version}.dist-info"
             (root / "licenses").mkdir(parents=True)
             for filename in ("METADATA", "WHEEL", "RECORD", "entry_points.txt",
                              "top_level.txt", "licenses/LICENSE"):
@@ -99,7 +99,7 @@ def check(stage, scratch, compiler):
     run(setup, *custom)
     run(exe, "--check-components", "teaching")
     uninstall()
-    print("PASS dev1/dev2/dev3 metadata, unknown file, custom reinstall, uninstall", flush=True)
+    print("PASS dev1/dev2/dev3/rc1 metadata, unknown file, custom reinstall, uninstall", flush=True)
 
     run(setup, *options)
     run(exe, "--check-components")

@@ -1,7 +1,8 @@
 """Local IPC for the VVPhmi v1 read-only Agent.
 
 Endpoint naming, pipe ownership and socket waits adapted from VVPhmi
-icomm/api/local_agent.py (Artorias-Adon, GNU GPL v3). See docs/bridge.md.
+icomm/api/local_agent.py by Artorias-Adon. The author also licenses this
+adaptation under MIT. See docs/bridge.md.
 """
 
 import hashlib

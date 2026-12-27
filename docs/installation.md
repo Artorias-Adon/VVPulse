@@ -1,10 +1,10 @@
 # Windows 开发预览安装包
 
-## RC1 本地验收构建
+## RC2 本地验收构建
 
-当前分支使用 2.0.0rc1。下面的公开下载和安装说明适用于 dev2。构建 RC1 时，`make_components.py` 同时生成单个插件包及 `VVPulse-2.0.0rc1-offline-plugins.zip`，外层校验清单覆盖合集和分包。安装版可直接在「插件中心 → 添加离线插件…」选择同次构建的合集，勾选需要的组件。逐项确认后才开始写入，取消任一确认会取消整批。重启后使用新插件。
+当前分支使用 2.0.0rc2。下面的公开下载和安装说明适用于 dev2。构建 RC2 时，`make_components.py` 同时生成单个插件包及 `VVPulse-2.0.0rc2-offline-plugins.zip`，外层校验清单覆盖合集和分包。安装版可直接在「插件中心 → 添加离线插件…」选择同次构建的合集，勾选需要的组件。逐项确认后才开始写入，取消任一确认会取消整批。重启后使用新插件。
 
-从 dev1、dev2 或 dev3 升级的安装脚本仅按清单处理旧组件元数据，不自动清理未知文件。升级前请保存工程、退出程序，在安装器勾选所有需要保留的组件。实际安装、升级和卸载仍须在 Windows 安装包上验证。
+从 dev1、dev2、dev3 或 RC1 升级的安装脚本仅按清单处理旧组件元数据，不自动清理未知文件。升级前请保存工程、退出程序，在安装器勾选所有需要保留的组件。实际安装、升级和卸载仍须在 Windows 安装包上验证。
 
 ## dev2 已发布版本
 
@@ -76,7 +76,7 @@ python -B packaging/windows/make_components.py
 
 最后一条命令从同一次构建的组件目录生成 `dist/windows/offline/*.vvpplugin`，在 `dist/windows/SHA256SUMS.txt` 写入校验值。不要在生成安装程序和离线组件包之间更改组件文件。
 
-在 GitHub 的 Actions 页选择 **Windows preview installer**，点击 **Run workflow**，选择要构建的分支并运行。任务在 Windows 托管环境检查 ISCC，缺少编译器会明确失败。工作流只在该临时环境中静默验证默认安装、选装全部插件、模拟 dev1 旧元数据残留、缩减到仅教学插件及卸载，还会检查离线组件添加、移除和无关文件保留。成功后从该次运行的 Artifacts 下载构建产物。工作流不会自动创建 Release。
+在 GitHub 的 Actions 页选择 **Windows preview installer**，点击 **Run workflow**，选择要构建的分支并运行。任务在 Windows 托管环境检查 ISCC，缺少编译器会明确失败。工作流只在该临时环境中静默验证默认安装、选装全部插件、模拟 dev1 至 RC1 旧元数据残留、缩减到仅教学插件及卸载，还会检查离线组件添加、移除和无关文件保留。成功后从该次运行的 Artifacts 下载构建产物。工作流不会自动创建 Release。
 
 ## 本机隔离安装检查
 
@@ -86,6 +86,6 @@ python -B packaging/windows/make_components.py
 
 ## 分发检查
 
-项目与随附插件采用 GPL-3.0-or-later。安装目录中的 `licenses` 包含 GPLv3、LGPLv3 全文、Python 许可、PyInstaller 许可和引导程序例外。请查阅同目录下的 `THIRD-PARTY-NOTICES.md` 和 `components.txt`，了解 Qt、PySide6 与 Shiboken6 对应版本的源码获取和库文件替换方法。源码仓库中也可查阅[第三方声明](../THIRD-PARTY-NOTICES.md)。
+RC2 自有代码和官方插件采用 MIT。dev2 等旧版沿用各自的许可，第三方库适用各自条款。安装目录中的 `licenses` 包含 GPLv3、LGPLv3 全文、Python 许可、PyInstaller 许可和引导程序例外。请查阅同目录下的 `THIRD-PARTY-NOTICES.md` 和 `components.txt`，了解 Qt、PySide6 与 Shiboken6 对应版本的源码获取和库文件替换方法。源码仓库中也可查阅[第三方声明](../THIRD-PARTY-NOTICES.md)。
 
 正式分发前应核对 Python、PySide6、Qt、Shiboken、PyInstaller 引导程序及其例外、Inno Setup 和其他随包二进制依赖的许可与再分发条件。按采用的授权补齐对应版本的许可证文本、第三方声明、完整对应源码及必要的构建和重新链接说明。应先在干净的 Windows 账户验证安装、增减组件、升级与卸载，并完成签名检查。

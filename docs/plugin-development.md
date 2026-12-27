@@ -2,7 +2,7 @@
 
 [插件开发规范 v0.1](plugin-standard.md) · [登记与发布](plugin-registry.md) · [任务模板](plugin-task-template.md) · [验收模板](plugin-acceptance-template.md) · [面板契约](panels.md) · [任务库](plugin-tasks/README.md) · [贡献指南](../CONTRIBUTING.md)
 
-适用版本为 2.0.0rc1，推荐 Windows x64、标准版 Python 3.12 和 PowerShell。此版本的插件接口仍在试用，示例固定使用同版工作台。压缩包包含主程序 wheel、对应源码、可编辑的示例插件及测试，无需访问原仓库或安装六个官方插件。
+适用版本为 2.0.0rc2，推荐 Windows x64、标准版 Python 3.12 和 PowerShell。此版本的插件接口仍在试用，示例固定使用同版工作台。压缩包包含主程序 wheel、对应源码、可编辑的示例插件及测试，无需访问原仓库或安装六个官方插件。
 
 ## 第一次运行
 
@@ -76,4 +76,4 @@ python start.py run
 
 ## 许可与构建
 
-工作台和随包示例按 GPL-3.0-or-later 提供。许可与第三方说明在 `source/LICENSE`、`source/LICENSES`、`source/THIRD-PARTY-NOTICES.md`。Qt 依赖由接收者在本机安装。再分发前请核对相应源码与许可义务。在已完成 setup 的开发包根目录运行 `& $python -I -m pip wheel --no-cache-dir --no-index --no-deps --no-build-isolation .\source -w .\out` 可从附带源码重新构建工作台 wheel。
+工作台和随包示例按 MIT 提供。许可与第三方说明在 `source/LICENSE`、`source/LICENSES`、`source/THIRD-PARTY-NOTICES.md`。Qt 依赖由接收者在本机安装。再分发前请核对相应源码与许可义务。在已完成 setup 的开发包根目录运行 `& $python -I -m pip wheel --no-cache-dir --no-index --no-deps --no-build-isolation .\source -w .\out` 可从附带源码重新构建工作台 wheel。
