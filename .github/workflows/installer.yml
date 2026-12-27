@@ -25,10 +25,10 @@ jobs:
           "ISCC=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.12.14"
           architecture: x64
       - name: Prepare Python build dependencies
-        run: python -m pip install "PySide6>=6.6,<7" "PyInstaller>=6.10,<7" "setuptools>=77.0.3" wheel
+        run: python -m pip install -r packaging/windows/requirements-rc.txt
       - name: Check the host and plugin interfaces
         env:
           QT_QPA_PLATFORM: offscreen
@@ -84,11 +84,11 @@ jobs:
             Invoke-PreviewProcess $exe (@('--check-components') + $components)
             $env:VVPULSE_BUILD_CHECK = '1'
             Invoke-PreviewProcess $exe @('--check-preview')
-            # Seed only the known dev1 and dev2 wheel metadata names. Exercise both a
+            # Seed only the known dev1, dev2 and dev3 wheel metadata names. Exercise both a
             # retained component and the ones removed by the same upgrade.
             $oldFiles = @('METADATA','WHEEL','RECORD','top_level.txt','entry_points.txt','licenses/LICENSE')
             foreach ($name in $components) {
-              foreach ($version in @('dev1', 'dev2')) {
+              foreach ($version in @('dev1', 'dev2', 'dev3')) {
                 $old = Join-Path $pluginDir "vvpulse_$name-2.0.0.$version.dist-info"
                 [IO.Directory]::CreateDirectory((Join-Path $old 'licenses')) | Out-Null
                 foreach ($relative in $oldFiles) {
@@ -100,7 +100,7 @@ jobs:
             Set-Content -LiteralPath $unknown -Value 'Retain this upgrade fixture' -NoNewline
             Invoke-PreviewProcess $setup ($options + '/TYPE=custom' + '/COMPONENTS=studio,teaching')
             foreach ($name in $components) {
-              foreach ($version in @('dev1', 'dev2')) {
+              foreach ($version in @('dev1', 'dev2', 'dev3')) {
                 $old = Join-Path $pluginDir "vvpulse_$name-2.0.0.$version.dist-info"
                 foreach ($relative in $oldFiles) {
                   if (Test-Path -LiteralPath (Join-Path $old $relative)) { throw "Stale $version file: $name/$relative" }

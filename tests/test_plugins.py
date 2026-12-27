@@ -34,7 +34,7 @@ class PluginTests(LocalFiles):
         for name, module in (("simulation", simulation), ("teaching", teaching)):
             with (ROOT / name / "pyproject.toml").open("rb") as file:
                 project = tomllib.load(file)["project"]
-            self.assertEqual(project["dependencies"], [f"vvpulse>={__version__},<3"])
+            self.assertEqual(project["dependencies"], [f"vvpulse=={__version__}"])
             self.assertEqual(project["entry-points"][GROUP], {name: f"{module.__name__}:provider"})
             self.assertEqual(module.provider.id, name)
 

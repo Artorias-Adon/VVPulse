@@ -55,7 +55,7 @@ def stage_plugins(dest, work):
         package = f"vvpulse_{name}"
         project = tomllib.loads((source / "pyproject.toml").read_text("utf-8"))["project"]
         if (project["name"] != f"vvpulse-{name}" or project["version"] != VERSION
-                or project["dependencies"] != [f"vvpulse>={VERSION},<3"]
+                or project["dependencies"] != [f"vvpulse=={VERSION}"]
                 or project["license"] != "GPL-3.0-or-later"
                 or (source / "LICENSE").read_bytes() != (ROOT / "LICENSE").read_bytes()):
             raise ValueError(f"Unexpected release metadata or license for {name}")
@@ -105,7 +105,7 @@ def write_removal_list(dest):
     uninstall = []
     for name in PLUGINS:
         # Pin the known older wheel paths independently of future wheel layouts.
-        for version in ("2.0.0.dev1", "2.0.0.dev2"):
+        for version in ("2.0.0.dev1", "2.0.0.dev2", "2.0.0.dev3"):
             previous = rf"{{app}}\user-plugins\vvpulse_{name}-{version}.dist-info"
             for file in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", r"licenses\LICENSE"):
                 upgrade.append(f'Type: files; Name: "{previous}\\{file}"')
@@ -195,7 +195,16 @@ def freeze(dist, work):
     ], cwd=ROOT, env=freeze_environment(), check=True)
     internal = dist / "VVPulse" / "_internal"
     isolate_build_metadata(internal, work)
+    check_runtime_files(internal)
     help_files(internal / "vvpulse", "studio")
+
+
+def check_runtime_files(internal):
+    """A new bundled UCRT must be reviewed before distribution."""
+    for path in internal.rglob("*"):
+        name = path.name.lower()
+        if name == "ucrtbase.dll" or (name.startswith("api-ms-win-") and name.endswith(".dll")):
+            raise ValueError(f"Review unexpected bundled Windows runtime: {name}")
 
 
 def multimedia_notices(host):
@@ -244,6 +253,14 @@ def notices(host):
     versions = [f"VVPulse {VERSION} GPL-3.0-or-later", f"Python {sys.version.split()[0]}",
                 f"Qt {qt}", f"https://code.qt.io/cgit/qt/qt5.git/tree/?h=v{qt}"]
     versions.extend(multimedia_notices(host))
+    pdf = list((host / "_internal").rglob("Qt6Pdf.dll"))
+    if pdf:
+        package = metadata.distribution("PySide6-Pdf")
+        dll, = pdf
+        if dll.read_bytes() != package.locate_file("PySide6/Qt6Pdf.dll").read_bytes():
+            raise ValueError("Unrecognized Qt PDF runtime")
+        versions.append(f"Qt PDF supplied by PySide6-Pdf {package.version}")
+        versions.append("https://doc.qt.io/qt-6/qtpdf-index.html")
     for name in ("PySide6-Essentials", "PySide6-Addons", "shiboken6", "PyInstaller"):
         try:
             package = metadata.distribution(name)

@@ -22,6 +22,12 @@ VVPulse 及随附的可选插件采用 GPL-3.0-or-later。上游代码及二进�
 
 用户可按适用许可修改、替换相关库，并为调试这些修改进行逆向工程。离线组件校验针对可选插件包。安装程序再次运行时可能覆盖本地改动，建议保留修改后的副本和构建记录。
 
+## Qt PDF 和 Windows 运行库
+
+RC1 构建时，Qt 图像格式插件 qpdf.dll 可能带入 Qt6Pdf.dll。构建脚本比对后者与安装的 PySide6-Pdf 文件，实际版本见 components.txt。PySide6-Pdf 的包版本含独立修订号，不直接当作 Qt 主仓库标签。发行复核需包含 [Qt PDF](https://doc.qt.io/qt-6/qtpdf-index.html) 和 [Qt WebEngine 第三方代码](https://doc.qt.io/qt-6/qtwebengine-licensing.html) 的对应源码、构建配置、许可证和归属。Python 解释器附带的 OpenSSL、libffi 和运行时库需分别对照来源版本及许可。此说明不代替上游许可文件。
+
+Windows 构建仅给冻结进程提供解释器与系统路径。若检测到额外的应用本地 UCRT 文件，构建将停止以待核对。不要从其他工具的目录手动补 DLL，不自动删除旧安装目录中的未知文件。
+
 ## 帮助视频与 FFmpeg
 
 帮助中心通过 Qt Multimedia 播放本地视频。Windows 预览包包含 PySide6 提供的 Qt 多媒体插件及 FFmpeg 项目贡献者开发的共享库。构建时从实际使用的 `avutil` 读取 FFmpeg 版本和库报告的许可，写入 `licenses/components.txt`。该文件还列出随包的媒体后端及音视频 DLL。请核对实际构建的文件清单和许可，不同 Qt 发行包的配置可能有差别。

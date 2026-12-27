@@ -78,9 +78,9 @@ def check(stage, scratch, compiler):
     run(exe, "--check-preview")
     print("PASS Studio, full install, integrated preview", flush=True)
 
-    # Simulate metadata from both previous wheels, including one unrelated note.
+    # Simulate metadata from previous preview wheels, including one unrelated note.
     old = []
-    for version in ("dev1", "dev2"):
+    for version in ("dev1", "dev2", "dev3"):
         for name in COMPONENT_IDS:
             root = plugins / f"vvpulse_{name}-2.0.0.{version}.dist-info"
             (root / "licenses").mkdir(parents=True)
@@ -99,7 +99,7 @@ def check(stage, scratch, compiler):
     run(setup, *custom)
     run(exe, "--check-components", "teaching")
     uninstall()
-    print("PASS dev1/dev2 metadata, unknown file, custom reinstall, uninstall", flush=True)
+    print("PASS dev1/dev2/dev3 metadata, unknown file, custom reinstall, uninstall", flush=True)
 
     run(setup, *options)
     run(exe, "--check-components")

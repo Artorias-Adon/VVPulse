@@ -38,6 +38,29 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SystemRoot"):
                 build["freeze_environment"]()
 
+    def test_unreviewed_windows_runtime_stops_freeze(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "PySide6").mkdir()
+            (root / "PySide6" / "Qt6Core.dll").touch()
+            build["check_runtime_files"](root)
+            for name in ("UCRTBASE.DLL", "api-ms-win-crt-test.dll"):
+                with self.subTest(name=name):
+                    file = root / "PySide6" / name
+                    file.touch()
+                    with self.assertRaisesRegex(ValueError, "Windows runtime"):
+                        build["check_runtime_files"](root)
+                    file.unlink()
+
+    def test_release_version_matches_installer_and_host(self):
+        host = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]
+        self.assertEqual(host["version"], __version__)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build["write_removal_list"](root / "components")
+            entries = (root / "upgrade-components.iss").read_text("ascii")
+            self.assertNotIn(f"-{__version__}.dist-info", entries)
+
     def test_frozen_studio_excludes_local_host_installation(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()
@@ -93,7 +116,7 @@ class InstallerTests(unittest.TestCase):
             source = ROOT / "plugins" / name
             project = tomllib.loads((source / "pyproject.toml").read_text("utf-8"))["project"]
             self.assertEqual(project["version"], __version__)
-            self.assertEqual(project["dependencies"], [f"vvpulse>={__version__},<3"])
+            self.assertEqual(project["dependencies"], [f"vvpulse=={__version__}"])
             self.assertEqual(project["license"], "GPL-3.0-or-later")
             self.assertEqual((source / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
@@ -108,7 +131,7 @@ class InstallerTests(unittest.TestCase):
             entries = (root / "upgrade-components.iss").read_text("ascii").splitlines()
         expected = []
         for name in COMPONENT_IDS:
-            for version in ("2.0.0.dev1", "2.0.0.dev2"):
+            for version in ("2.0.0.dev1", "2.0.0.dev2", "2.0.0.dev3"):
                 folder = rf"{{app}}\user-plugins\vvpulse_{name}-{version}.dist-info"
                 for known in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", r"licenses\LICENSE"):
                     expected.append(f'Type: files; Name: "{folder}\\{known}"')
