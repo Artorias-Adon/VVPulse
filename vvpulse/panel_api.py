@@ -23,6 +23,18 @@ class Update(Protocol):
         ...
 
 
+class PluginSession(Protocol):
+    """UI-thread lifetime only. Capture the generation, never use a grant on workers."""
+
+    @property
+    def active(self) -> bool: ...
+
+    @property
+    def generation(self) -> object: ...
+
+    def on_invalidated(self, callback: Callable[[], None]) -> Callable[[], None]: ...
+
+
 class PanelSession(Protocol):
     """A single project grant, callable on the UI thread only."""
 
@@ -50,6 +62,10 @@ class PanelSession(Protocol):
     def read_config(self) -> tuple[object, dict]: ...
 
     def save_config(self, revision: object, data: dict) -> object: ...
+
+
+class ManagedPanelSession(PanelSession, PluginSession, Protocol):
+    """Optional extended panel contract. Existing v1 implementations stay valid."""
 
 
 @dataclass(frozen=True, slots=True)

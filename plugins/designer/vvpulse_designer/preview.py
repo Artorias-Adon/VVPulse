@@ -3,7 +3,7 @@
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QAbstractEventDispatcher, Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
@@ -173,9 +173,24 @@ class _Form(QDialog):
         super().accept()
 
 
+_STANDALONE = object()
+_NO_SESSION = "当前宿主不支持会话失效通知，设计检查不可用。"
+
+
 class Editor(QDialog):
-    def __init__(self, parent=None, project=None, *, embedded=False):
+    def __init__(self, parent=None, project=None, *, embedded=False, session=_STANDALONE):
         super().__init__(parent)
+        # Both host callbacks pass an explicit grant (None for legacy Studio).
+        # Only a directly constructed local editor has no host to invalidate it.
+        self._checks_supported = session is not None
+        if session is _STANDALONE:
+            session = None
+        self.disposed = False
+        self.destroyed.connect(lambda: setattr(self, "disposed", True))
+        self._session = session
+        self._generation = session.generation if session is not None else None
+        self._invalid = False
+        self._unsubscribe = None
         self.embedded = embedded
         self.applied = False
         self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
@@ -188,6 +203,8 @@ class Editor(QDialog):
         self.current_copy = project
         self.key = None
         self.design = Design(project)
+        self.check_origin = self.design.project
+        self.checks = None
         self.copy_title = "实验副本" if embedded else "工作台副本"
         self.origin = self.copy_title if project else "空白工程"
         outer = QVBoxLayout(self)
@@ -216,6 +233,34 @@ class Editor(QDialog):
         outer.addLayout(body, 1)
         outer.addWidget(self._footer())
         self.refresh(fit=True)
+        if session is not None:
+            self._unsubscribe = session.on_invalidated(self._invalidate)
+            self.destroyed.connect(self._unsubscribe)
+
+    def session_valid(self):
+        """UI thread only. Never resume an editor after a generation change."""
+        if not self._invalid and self._session is not None:
+            if not self._session.active or self._session.generation is not self._generation:
+                self._invalidate()
+        return not self._invalid
+
+    def _invalidate(self):
+        if self._invalid:
+            return
+        self._invalid = True
+        self.applied = False
+        self.setEnabled(False)
+        self._discard_checks()
+        # No discard/save prompts after revocation, including nested dialogs.
+        for child in self.findChildren(QDialog):
+            if child.isVisible():
+                child.reject()
+        self.key = self.current_copy = self.check_origin = None
+        self.design = Design()
+        self.origin = "会话已结束"
+        self.status.setToolTip("")
+        self.refresh()
+        self.done(QDialog.Rejected)
 
     def _header(self):
         frame = QFrame()
@@ -322,6 +367,12 @@ class Editor(QDialog):
         self.status = _text("", "status")
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         row.addWidget(self.status, 1)
+        self.check_button = _button("设计检查", self.show_checks, key="Ctrl+Shift+D")
+        if not self._checks_supported:
+            self.check_button.setEnabled(False)
+            self.check_button.setToolTip(_NO_SESSION)
+            self.check_button.setText("设计检查需新版宿主")
+        row.addWidget(self.check_button)
         row.addWidget(_button("取消", self.reject))
         row.addWidget(_button("另存为…", self.save_as, key=QKeySequence.Save))
         self.apply_button = _button("应用到实验" if self.embedded else "在工作台打开",
@@ -329,7 +380,35 @@ class Editor(QDialog):
         row.addWidget(self.apply_button)
         return footer
 
+    def show_checks(self):
+        if not self._checks_supported:
+            self.status.setText(_NO_SESSION)
+            return
+        from .check_preview import CheckPreview
+
+        if self.session_valid() and self.checks is None:
+            self.checks = CheckPreview(self, self.check_origin)
+            self.checks.finished.connect(self._checks_closed)
+            self.checks.open()
+
+    def _checks_closed(self):
+        self.checks = None
+
+    def _discard_checks(self):
+        if self.checks is not None:
+            self.checks.reject()
+
+    def done(self, result):
+        unsubscribe, self._unsubscribe = self._unsubscribe, None
+        if unsubscribe is not None:
+            self.destroyed.disconnect(unsubscribe)
+            unsubscribe()
+        self._discard_checks()
+        super().done(QDialog.Rejected if self._invalid else result)
+
     def _state(self):
+        if self.checks is not None and self.checks.project is not self.design.project:
+            self._discard_checks()
         project = self.design.project
         self.title.setText(project.name + ("  *" if self.design.dirty else ""))
         self.title.setToolTip(escape(project.name))
@@ -343,6 +422,7 @@ class Editor(QDialog):
         self.layout_button.setEnabled(bool(project.nodes))
 
     def refresh(self, key=None, *, fit=False):
+        self._discard_checks()
         project = self.design.project
         self.canvas.populate(project)
         if fit:
@@ -424,9 +504,11 @@ class Editor(QDialog):
         self.refresh()
 
     def _form(self, title, fields, commit):
+        if not self.session_valid():
+            return False
         form = _Form(self, title, fields, commit)
         try:
-            return form.exec() == QDialog.Accepted
+            return form.exec() == QDialog.Accepted and self.session_valid()
         finally:
             form.deleteLater()
 
@@ -487,7 +569,7 @@ class Editor(QDialog):
     def remove_node(self):
         body = (f"删除设备「{self.design.node(self.key).name}」及其 "
                 f"{self.rows[0].count()} 个信号和 {self.rows[1].count()} 条连线？")
-        if _message(self, "删除设备", body, ["删除"]):
+        if _message(self, "删除设备", body, ["删除"]) and self.session_valid():
             self.design.remove_node(self.key)
             self.refresh()
 
@@ -543,10 +625,12 @@ class Editor(QDialog):
                 break
 
     def save_as(self):
+        if not self.session_valid():
+            return False
         filename, _ = QFileDialog.getSaveFileName(
             self, "另存为独立工程", "project-copy.vvp.json",
             "VVPulse 工程 (*.vvp.json)", options=QFileDialog.DontConfirmOverwrite)
-        if not filename:
+        if not filename or not self.session_valid():
             return False
         path = destination(filename)
         try:
@@ -554,6 +638,8 @@ class Editor(QDialog):
                 self.design.save_as(path)
             except FileExistsError:
                 if not _message(self, "确认覆盖", f"目标文件已存在。确认替换？\n{path}", ["覆盖文件"]):
+                    return False
+                if not self.session_valid():
                     return False
                 self.design.save_as(path, overwrite=True)
         except (OSError, ProjectError) as exc:
@@ -582,9 +668,10 @@ class Editor(QDialog):
         return choice is not None and self.save_as()
 
     def _replace(self, project, origin):
-        if self._continue():
+        if self.session_valid() and self._continue() and self.session_valid():
             self.key = None
             self.design = Design(project)
+            self.check_origin = self.design.project
             self.origin = origin
             self.status.setToolTip("")
             self.refresh(fit=True)
@@ -596,8 +683,10 @@ class Editor(QDialog):
         self._replace(self.current_copy, self.copy_title)
 
     def load(self):
+        if not self.session_valid():
+            return
         path, _ = QFileDialog.getOpenFileName(self, "打开工程副本", "", "VVPulse 工程 (*.vvp.json *.json)")
-        if not path:
+        if not path or not self.session_valid():
             return
         try:
             project = Project.load(Path(path))
@@ -607,12 +696,17 @@ class Editor(QDialog):
         self._replace(project, "本地副本")
 
     def reject(self):
-        if self._continue():
+        if self.session_valid() and self._continue() and self.session_valid():
             super().reject()
 
     def accept(self):
+        if not self.session_valid():
+            # A nested modal callback can keep processing events after done()
+            # and consume the wake-up for the enclosing Windows exec() loop.
+            QAbstractEventDispatcher.instance().wakeUp()
+            return
         if self.embedded:
             self.applied = True
             super().accept()
-        elif self._continue(opening=True):
+        elif self._continue(opening=True) and self.session_valid():
             super().accept()

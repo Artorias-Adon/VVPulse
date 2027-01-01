@@ -5,11 +5,11 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QAbstractListModel, QEvent, QItemSelectionModel, QModelIndex, QRect, QSize,
-    QSortFilterProxyModel, Qt, Signal,
+    QSortFilterProxyModel, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDockWidget, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QAbstractItemView, QApplication, QComboBox, QDockWidget, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy,
     QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
@@ -273,6 +273,40 @@ class Welcome(QScrollArea):
         self.recent.doItemsLayout()
 
 
+class _PanelScroll(QScrollArea):
+    """Keep the panel at its real minimum; only the viewport may be shorter."""
+
+    def __init__(self, parent, content, limit):
+        super().__init__(parent)
+        self.limit = limit
+        self.setObjectName("dockOverflow")
+        self.setFrameShape(QFrame.NoFrame)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setWidgetResizable(True)
+        self.setWidget(content)
+
+    def sizeHint(self):
+        return self.widget().sizeHint()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Descendants may move again while the inner layout is settling.
+        QTimer.singleShot(0, self, self.reveal_focus)
+
+    def reveal_focus(self):
+        focused = QApplication.focusWidget()
+        if focused and self.widget().isAncestorOf(focused):
+            self.ensureWidgetVisible(focused, 4, 4)
+
+    def minimumSizeHint(self):
+        body = self.widget()
+        size = body.minimumSizeHint().expandedTo(body.minimumSize())
+        if not self.parentWidget().isFloating() and size.height() > self.limit:
+            size.setHeight(self.limit)
+            size.setWidth(size.width() + self.verticalScrollBar().sizeHint().width())
+        return size
+
+
 class Pane(QDockWidget):
     closed = Signal()
 
@@ -281,6 +315,7 @@ class Pane(QDockWidget):
         self.setObjectName(name)
         self.setAllowedAreas(Qt.AllDockWidgetAreas)
         self.symbol = symbol
+        self._scroll = None
         self.theme = LIGHT
         bar = QWidget()
         bar.setObjectName("surface")
@@ -292,7 +327,7 @@ class Pane(QDockWidget):
         caption.setMinimumWidth(62)
         tools.addWidget(caption, 1)
         self.detach = QPushButton()
-        self.detach.clicked.connect(lambda: self.setFloating(not self.isFloating()))
+        self.detach.clicked.connect(self._toggle_floating)
         self.dismiss = QPushButton()
         self.dismiss.clicked.connect(self.close)
         self.dismiss.setToolTip("隐藏面板，可从「视图」重新打开")
@@ -307,6 +342,34 @@ class Pane(QDockWidget):
         self.topLevelChanged.connect(self.update_icons)
         self.update_icons()
         self.hide()
+
+    def _toggle_floating(self):
+        self.setFloating(not self.isFloating())
+        # Reparenting may activate a sibling tab or the main window.
+        self.raise_()
+        self.window().activateWindow()
+        self.detach.setFocus()
+
+    def widget(self):
+        # Callers (including focus restoration) need the original panel.
+        return self._scroll.widget() if self._scroll else super().widget()
+
+    def fit_column(self, height):
+        limit = max(1, height - self.titleBarWidget().height())
+        if self._scroll is None:
+            if self.minimumSizeHint().height() <= height:
+                return
+            content = self.widget()
+            focused = QApplication.focusWidget()
+            self._scroll = _PanelScroll(self, content, limit)
+            self.setWidget(self._scroll)
+            self._scroll.show()
+            content.show()
+            if focused and (content == focused or content.isAncestorOf(focused)):
+                focused.setFocus()
+        elif self._scroll.limit != limit:
+            self._scroll.limit = limit
+            self._scroll.updateGeometry()
 
     def closeEvent(self, event):
         super().closeEvent(event)

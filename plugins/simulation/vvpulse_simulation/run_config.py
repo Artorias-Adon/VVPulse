@@ -52,21 +52,34 @@ def choose_action(parent):
     dialog.setMinimumWidth(440)
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(22, 20, 22, 20)
-    layout.setSpacing(10)
+    layout.setSpacing(5)
     layout.addWidget(label("选择起点", "heading"))
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QScrollArea.NoFrame)
+    panel = QWidget()
+    options = QVBoxLayout(panel)
+    options.setContentsMargins(0, 0, 0, 0)
+    options.setSpacing(5)
+    scroll.setWidget(panel)
+    layout.addWidget(scroll)
+    dialog.resize(510, 540)
     for code, title, hint in (
         (2, "绘制或编辑电路", "从空白原理图开始，或打开已有电路继续编辑。"),
         (4, "闭环实验", "打开 .loop.json，或连接电路、Logic 控制器与设备图。"),
         (1, "打开电路模型或 RC 测量", "选择 .circuit.json 配置仿真，或选 CSV 做一阶 RC 分析。"),
+        (5, "数据核查与误差对照", "预检原始时钟与量程，核对验证区间或比较粗细步长。"),
         (3, "转换 VVPhmi 记录", "从本地数据记录 CSV 选择电压列，转换到新文件。"),
     ):
         button = QPushButton(title)
         if code == 2:
             button.setObjectName("primary")
         button.clicked.connect(lambda checked=False, result=code: dialog.done(result))
-        layout.addWidget(button)
-        layout.addWidget(label(hint, "hint"))
-        layout.addSpacing(10)
+        options.addWidget(button)
+        detail = label(hint, "hint")
+        detail.setWordWrap(True)
+        options.addWidget(detail)
+        options.addSpacing(3)
     cancel = QPushButton("取消")
     cancel.clicked.connect(dialog.reject)
     layout.addWidget(cancel, alignment=Qt.AlignRight)

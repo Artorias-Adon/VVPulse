@@ -212,7 +212,7 @@ class ProjectController:
         except (OSError, ValueError) as exc:
             return self._failure("无法自动保存，请手动另存工程", exc)
 
-    def maybe_save(self):
+    def maybe_save(self, *, valid=None):
         """Called only when a switch or close is ready to commit."""
         if not self.dirty:
             return True
@@ -223,6 +223,8 @@ class ProjectController:
             self.window, "工程尚未保存", "保存当前工程结构的修改？放弃后会清除本窗口的自动恢复草稿。"
             if self.can_write else "当前权限不能保存。放弃未保存的修改及自动恢复草稿？",
             buttons, QMessageBox.Cancel)
+        if valid is not None and not valid():
+            return False
         if choice == QMessageBox.Save and self.can_write:
             return self.save()
         if choice == QMessageBox.Discard:
@@ -266,23 +268,33 @@ class ProjectController:
         except (OSError, ValueError) as exc:
             return self._failure("无法打开工程", exc)
 
-    def adopt(self, runtime, *, edited=False):
+    def adopt(self, runtime, *, edited=False, valid=None):
         """Provider frames are snapshots, never implicit saves or autosaves."""
-        if not self.allowed("open"):
+        calls = self.window._calls
+        if not calls.available() or not self.allowed("open"):
             return False
         if not isinstance(runtime, Runtime):
             raise ProjectError("工作台需要有效的 Runtime 数据源")
         if edited and not self.allowed("edit"):
             return False
         if self.document and runtime.project == self.document.project:
+            generation = calls.document_generation
             self.window._display_runtime(runtime, same_snapshot=True)
+            # A reset subscriber may have run a nested event loop. Never
+            # refresh a closed host or overwrite the newer document's status.
+            if (not calls.available() or calls.document_generation is not generation
+                    or self.window.runtime is not runtime or (valid is not None and not valid())):
+                return False
             self._update("已更新工作台快照")
             return True
         if edited and self.document and self.document.portable and not _confirm(
                 self.window, "打开独立设备图", "Designer 返回的是独立设备图，不含当前工程的插件配置。"
                 "可选择取消，使用「编辑工程」保留配置。是否打开独立副本？"):
             return False
-        if not self.maybe_save() or not self.allowed("edit" if edited else "open"):
+        if valid is not None and not valid():
+            return False
+        if (not self.maybe_save(valid=valid) or (valid is not None and not valid())
+                or not self.allowed("edit" if edited else "open")):
             return False
         self._activate(runtime, Document(runtime.project), dirty=edited,
                        text="未保存的独立副本" if edited else "已接收工作台快照")
@@ -382,30 +394,42 @@ class ProjectController:
 
     def _designer(self, *, create):
         active = self.document
-        if (not create and active is None) or not self._grant("edit"):
+        access = self.window.access
+        calls = self.window._calls
+        document_generation = calls.document_generation
+        epoch = access.plugin_epoch("designer")
+
+        def current():
+            return (calls.available() and calls.document_generation is document_generation
+                    and active is self.document and self.allowed("edit")
+                    and access.plugin_epoch("designer") == epoch and access.plugin_enabled("designer"))
+
+        if not calls.available() or (not create and active is None) or not self._grant("edit"):
             return False
         if not create and active.extensions and not _confirm(
                 self.window, "编辑设备图", "插件配置将原样保留。Studio 不能核验配置中引用的设备和信号。"
                 "修改后请手动核对。是否继续？"):
             return False
         try:
+            if not current():
+                return False
             editor = self.window.request_capability("designer", "edit_project", 1)
-            if editor is None or not self.allowed("edit"):
+            if editor is None or not current():
                 return False
             project = editor(self.window, None if create else active.project)
-            if project is None or active is not self.document or not self.allowed("edit"):
+            if project is None or not current():
                 return False
             if type(project) is not Project:
                 raise ProjectError("Designer 未返回有效工程")
             if create:
-                return self._new_copy(Document(project), "新建工程", "edit")
+                return self._new_copy(Document(project), "新建工程", "edit", valid=current)
             if project == active.project:
                 return True
             runtime = self.window.runtime
             if (runtime.mode != "offline" or runtime.snapshot()) and not _confirm(
                     self.window, "转为离线工程", "应用修改后将退出当前快照并清空工作台读数。是否继续？"):
                 return False
-            if not self.allowed("edit") or active is not self.document:
+            if not current():
                 return False
             updated = replace(active, project=project)
             self.window._display_runtime(Runtime(project))
@@ -462,8 +486,9 @@ class ProjectController:
         except ProjectError as exc:
             return self._failure("无法更新插件需求", exc)
 
-    def _new_copy(self, document, text, action, *, recovered=None):
-        if not self.allowed(action) or not self.maybe_save() or not self.allowed(action):
+    def _new_copy(self, document, text, action, *, recovered=None, valid=None):
+        if (not self.allowed(action) or not self.maybe_save(valid=valid) or not self.allowed(action)
+                or (valid is not None and not valid())):
             return False
         saved = self._activate(Runtime(document.project), document, dirty=True, text=text)
         if saved and recovered is not None:

@@ -3,6 +3,7 @@
 import sys
 from contextlib import contextmanager
 from time import perf_counter_ns
+from shiboken6 import isValid
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QAction, QIcon, QKeySequence
@@ -17,6 +18,8 @@ from .brand import icon, logo
 from .core import ProjectError
 from .diagnostics import SessionMetrics
 from .permissions import ACCESS, AccessSession
+from .panel_api import PluginSession
+from .plugin_lifecycle import StudioCalls
 from .plugin_center import PLUGIN_USES, PluginsDialog as _Plugins, load_disabled
 from .project_ui import ProjectController
 from .settings_ui import StudioSettings
@@ -153,6 +156,7 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.LeftDockWidgetArea, self.node_dock)
         self.addDockWidget(Qt.RightDockWidgetArea, self.signal_dock)
         self.layouts = WorkspaceLayouts(self, [self.node_dock, self.signal_dock])
+        self._calls = StudioCalls(self)
         self.panels = WorkspacePanels(self)
         self._actions()
         self.preferences.register_actions()
@@ -462,6 +466,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         if not self.access.active:
+            self._calls.shutdown()
             self.panels.close_all()
             self._capabilities.close()
             event.accept()
@@ -472,6 +477,7 @@ class MainWindow(QMainWindow):
         self.layouts.persist()
         super().closeEvent(event)
         if event.isAccepted():
+            self._calls.shutdown()
             self.panels.close_all()
             self._capabilities.close()
 
@@ -578,7 +584,7 @@ class MainWindow(QMainWindow):
     def _display_runtime(self, runtime, *, same_snapshot=False):
         """Commit a controller-approved change, retaining docks and layout."""
         if not same_snapshot:
-            self.panels.close_all()
+            self._calls.replace()
         old = self.content
         previous = self.node_id if self.runtime and runtime and self.runtime.project == runtime.project else None
         if runtime is None:
@@ -684,6 +690,8 @@ class MainWindow(QMainWindow):
         return changed
 
     def _warning(self, title, error):
+        if not isValid(self) or not self._calls.available():
+            return
         self.diagnostics.warnings += 1
         box = QMessageBox(self)
         box.setWindowTitle(title)
@@ -691,7 +699,8 @@ class MainWindow(QMainWindow):
         box.setTextFormat(Qt.PlainText)
         box.setText(str(error))
         box.exec()
-        box.deleteLater()
+        if isValid(box):
+            box.deleteLater()
 
     @contextmanager
     def _plugin_context(self, provider):
@@ -704,7 +713,8 @@ class MainWindow(QMainWindow):
         try:
             yield
         finally:
-            app.removeEventFilter(context)
+            if isValid(app) and isValid(context):
+                app.removeEventFilter(context)
             self._plugin_stack.pop()
 
     def _confirm_capability(self, key):
@@ -723,11 +733,24 @@ class MainWindow(QMainWindow):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) == QMessageBox.Yes
 
+    def plugin_session(self) -> PluginSession:
+        """Current modal call lifetime, available inside open and editor calls."""
+        return self._calls.current()
+
+    @contextmanager
+    def _editor_scope(self, provider, caller):
+        with self._calls.guard(provider, caller) as call:
+            with self._plugin_context(provider), self._calls.expose(call):
+                yield
+            if not call.active:
+                raise sdk._ExpiredCall("工程或授权已变化，已丢弃编辑结果")
+
     def request_capability(self, provider_id, feature, version):
+        caller = self._plugin_stack[-1] if self._plugin_stack else None
         return self._capabilities.request(
             provider_id, feature, version, confirm=self._confirm_capability,
-            editor_context=self._plugin_context,
-            caller=self._plugin_stack[-1] if self._plugin_stack else None,
+            editor_context=lambda plugin: self._editor_scope(plugin, caller),
+            caller=caller,
         )
 
     def _open_provider(self, provider):
@@ -739,15 +762,13 @@ class MainWindow(QMainWindow):
             if not self.access.audit("plugin", provider):
                 return
         try:
-            with self._plugin_context(provider):
-                runtime = provider.open(self)
-            if runtime is not None:
-                if self.access.permits("plugin", provider):
-                    if type(provider) is sdk.Plugin and provider.id == "designer":
-                        self.files.adopt(runtime, edited=True)
-                    else:
-                        self.set_runtime(runtime)
-                else:
+            with self._calls.guard(provider) as call:
+                with self._plugin_context(provider), self._calls.expose(call):
+                    runtime = provider.open(self)
+                if runtime is not None and call.active:
+                    self.files.adopt(runtime, edited=type(provider) is sdk.Plugin and provider.id == "designer",
+                                     valid=lambda: call.active)
+                elif runtime is not None:
                     self.access.audit("plugin", provider)
         except Exception as exc:
             self._warning("插件打开失败", f"{provider.title}\n{exc}")
@@ -760,6 +781,11 @@ class MainWindow(QMainWindow):
             return
         dialog = _Plugins(self, designer=designer)
         result = dialog.exec()
+        if not isValid(dialog):
+            return
+        if not self._calls.available():
+            dialog.deleteLater()
+            return
         if dialog.providers and dialog.choices.currentRow() >= 0:
             selected = dialog.providers[dialog.choices.currentRow()]
             if result == QDialog.Accepted and dialog.open_panel:
@@ -772,7 +798,8 @@ class MainWindow(QMainWindow):
                 self._open_provider(selected)
             else:
                 self.access.audit("plugin", selected, cancelled=True)
-        dialog.deleteLater()
+        if isValid(dialog):
+            dialog.deleteLater()
 
 
 def run(path=None, *, installer=None, access="engineering", startup_warning="") -> int:

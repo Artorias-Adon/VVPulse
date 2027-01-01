@@ -220,7 +220,7 @@ class PluginsDialog(QDialog):
         self.help_button.setEnabled(allowed)
         if self.panel_button:
             compatible = (allowed and type(selected) is sdk.Plugin
-                          and (selected.id == "recordings" or selected.id not in PLUGIN_USES))
+                          and (selected.id in ("recordings", "teaching") or selected.id not in PLUGIN_USES))
             self.panel_button.setEnabled(compatible)
             self.panel_button.setToolTip("在当前工程中打开面板" if compatible else "所选插件未启用或不提供面板")
         if self.toggle:

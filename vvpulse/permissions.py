@@ -97,6 +97,7 @@ class AccessSession:
         if mode not in ACCESS:
             raise ValueError("不支持的权限模式")
         self._lock = RLock()
+        self._changed = None
         self._session = session
         self._role = session.role if session is not None else "personal"
         self._expired = False
@@ -158,6 +159,13 @@ class AccessSession:
             if mode != self._mode:
                 self._mode = mode
                 self._record("收紧权限", ACCESS[mode], "生效")
+        self._notify()
+
+    def _notify(self):
+        # Never enter a modal callback under the access lock.
+        changed = self._changed
+        if changed is not None:
+            changed()
 
     def permits(self, action, plugin=None):
         if action not in ACTIONS or not self.active:
@@ -195,6 +203,7 @@ class AccessSession:
             for identifier in identifiers:
                 self._disabled.add(identifier)
                 self._epochs[identifier] = self.plugin_epoch(identifier) + 1
+        self._notify()
 
     def set_plugin_enabled(self, identifier, enabled):
         with self._lock:
@@ -205,12 +214,14 @@ class AccessSession:
             else:
                 self._disabled.add(identifier)
             self._epochs[identifier] = self.plugin_epoch(identifier) + 1
-            return True
+        self._notify()
+        return True
 
     def mark_removed(self, identifier):
         with self._lock:
             self._removed.add(identifier)
             self._epochs[identifier] = self.plugin_epoch(identifier) + 1
+        self._notify()
 
     def capability_event(self, key, result):
         """Record a known feature, never a path, graph, argument or exception."""

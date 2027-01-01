@@ -25,6 +25,10 @@ class PluginError(ValueError):
     """The requested provider could not be discovered, loaded or opened."""
 
 
+class _ExpiredCall(PluginError):
+    """Studio cancelled a stale UI call before it could return a result."""
+
+
 class Provider(Protocol):
     """The contract for a trusted provider instance."""
 
@@ -250,6 +254,8 @@ class CapabilitySession:
                 else:
                     with context(plugin):
                         result = callback(*args, **kwargs)
+            except _ExpiredCall:
+                self._deny(key, "工程或授权已变化，已丢弃编辑结果")
             except ValueError:
                 self.access.capability_event(key, "失败")
                 raise

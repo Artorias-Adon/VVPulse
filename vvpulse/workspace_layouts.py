@@ -7,10 +7,10 @@ import base64
 import binascii
 import json
 
-from PySide6.QtCore import QByteArray, QObject, QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QEvent, QObject, QPoint, QRect, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QMessageBox, QPushButton, QVBoxLayout,
+    QMessageBox, QPushButton, QTabBar, QVBoxLayout,
 )
 
 KEY = "workspace/v1"
@@ -56,19 +56,151 @@ def _target(rect, screens, preferred, *, force=False):
     return QRect(point, size)
 
 
-def _place(window, screens, primary, *, force=False, shift=0):
+def _place(window, screens, primary, *, force=False):
     if window.isMaximized() or window.isFullScreen():
         return
     frame = window.frameGeometry()
     dest = _target(frame, screens, primary, force=force)
     if dest == frame and not force:
         return
-    if shift:
-        area = screens[primary]
-        dest.translate(min(shift, area.right() - dest.right()), min(shift, area.bottom() - dest.bottom()))
     chrome = frame.size() - window.size()
     window.resize(dest.size() - chrome)
     window.move(dest.topLeft())
+
+
+def _free_frame(frame, screen, occupied, host):
+    """Prefer a free rectangle. On crowded screens protect title bars first."""
+    width, height = frame.width(), frame.height()
+    xs = {screen.left(), screen.right() + 1 - width, frame.x()}
+    ys = {screen.top(), screen.bottom() + 1 - height, frame.y()}
+    for r in [host, *occupied]:
+        xs.update((r.left() - width, r.right() + 1))
+        ys.update((r.top() - height, r.bottom() + 1, r.top() + 36))
+
+    def score(r):
+        blocked = 0
+        overlap = 0
+        for other in occupied:
+            common = r.intersected(other)
+            if not common.isEmpty():
+                blocked += int(common.top() < r.y() + 34) + int(common.top() < other.y() + 34)
+                overlap += common.width() * common.height()
+        return blocked, overlap, r.intersects(host), (r.topLeft() - frame.topLeft()).manhattanLength()
+
+    options = (QRect(x, y, width, height) for y in sorted(ys) for x in sorted(xs))
+    return min((r for r in options if screen.contains(r)), key=score, default=frame)
+
+
+def _flex_rows(sizes, screen):
+    """Find rows that respect individual minima when equal columns fail."""
+    width, height = screen.width(), screen.height()
+    ranked = sorted(range(len(sizes)), key=lambda i: (-sizes[i].height(), -sizes[i].width()))
+    if any(s.width() > width or s.height() > height for s in sizes):
+        return []
+    # Tallest first: an existing row never grows in height. Try first fit
+    # before searching other partitions. Bound search for large workspaces.
+    def fit(pending, rows, room):
+        if not pending:
+            return rows
+        i, *rest = pending
+        for j, row in enumerate(rows):
+            if sizes[i].width() + sum(sizes[k].width() for k in row) <= width:
+                trial = rows[:j] + [row + [i]] + rows[j + 1:]
+                result = fit(rest, trial, room)
+                if result:
+                    return result
+        if room >= sizes[i].height():
+            return fit(rest, rows + [[i]], room - sizes[i].height())
+        return []
+
+    if len(ranked) <= 8:
+        return fit(ranked, [], height)
+    rows, space = [], []
+    for i in ranked:
+        for j, left in enumerate(space):
+            if left >= sizes[i].width():
+                break
+        else:
+            height -= sizes[i].height()
+            if height < 0:
+                return []
+            j = len(rows)
+            rows.append([])
+            space.append(width)
+        rows[j].append(i)
+        space[j] -= sizes[i].width()
+    return rows
+
+
+def _shares(floors, total):
+    """Split integer pixels fairly, reserving larger minima first."""
+    result = list(floors)
+    for remaining, index in enumerate(sorted(range(len(result)), key=result.__getitem__, reverse=True)):
+        result[index] = max(result[index], total // (len(result) - remaining))
+        total -= result[index]
+    return result
+
+
+def _tile_floating(docks, screen):
+    """Last resort for a crowded screen. Respect every window's minimum."""
+    sizes = [d.minimumSizeHint().expandedTo(d.minimumSize()) + (d.frameSize() - d.size())
+             for d in docks]
+    options = []
+    for columns in range(1, len(docks) + 1):
+        rows = (len(docks) + columns - 1) // columns
+        width, height = screen.width() // columns, screen.height() // rows
+        if any(s.width() > width or s.height() > height for s in sizes):
+            continue
+        # A taller grid may fit the minimum but unnecessarily shrink windows.
+        retained = sum(min(d.frameSize().width(), width) * min(d.frameSize().height(), height)
+                       for d in docks)
+        options.append((retained, columns, width, height))
+    if not options:
+        # A tall panel need not set the height of every row. Group the
+        # tallest panels first so each row's required height is minimal.
+        ranked = sorted(range(len(docks)), key=lambda i: -sizes[i].height())
+        for columns in range(1, len(docks) + 1):
+            width = screen.width() // columns
+            if any(s.width() > width for s in sizes):
+                continue
+            groups = [ranked[i:i + columns] for i in range(0, len(docks), columns)]
+            minimum = [sizes[group[0]].height() for group in groups]
+            if screen.height() < sum(minimum):
+                continue
+            # Water-fill short rows up to the remaining share before adding
+            # space to tall rows. Avoid empty bands beside clipped controls.
+            heights = _shares(minimum, screen.height())
+            retained = sum(min(docks[i].frameSize().width(), width)
+                           * min(docks[i].frameSize().height(), h)
+                           for group, h in zip(groups, heights) for i in group)
+            options.append((retained, columns, width, groups, heights))
+        if options:
+            _, _, width, groups, heights = max(options)
+            widths = [[width] * len(group) for group in groups]
+        else:
+            groups = _flex_rows(sizes, screen)
+            if not groups:
+                return
+            heights = _shares([sizes[g[0]].height() for g in groups], screen.height())
+            widths = [_shares([sizes[i].width() for i in g], screen.width()) for g in groups]
+        y = screen.y()
+        for group, height, row in zip(groups, heights, widths):
+            x = screen.x()
+            for index, width in zip(group, row):
+                dock = docks[index]
+                chrome = dock.frameSize() - dock.size()
+                dock.resize(min(width - chrome.width(), dock.width()),
+                            min(height - chrome.height(), dock.height()))
+                dock.move(x, y)
+                x += width
+            y += height
+        return
+    _, columns, width, height = max(options)
+    for i, dock in enumerate(docks):
+        chrome = dock.frameSize() - dock.size()
+        dock.resize(min(width - chrome.width(), dock.width()),
+                    min(height - chrome.height(), dock.height()))
+        dock.move(screen.x() + i % columns * width, screen.y() + i // columns * height)
 
 
 class WorkspaceLayouts(QObject):
@@ -89,7 +221,16 @@ class WorkspaceLayouts(QObject):
         self._load()
         self._timer = QTimer(self, singleShot=True, interval=140)
         self._timer.timeout.connect(self.recover)
+        self._fit = QTimer(self, singleShot=True, interval=0)
+        self._fit.timeout.connect(self._fit_panels)
+        self._requested = None
+        self._last_merge = {}
+        host.installEventFilter(self)
+        for dock in self.docks:
+            dock.installEventFilter(self)
+        host.tabifiedDockWidgetActivated.connect(self._queue_fit)
         app = QApplication.instance()
+        app.focusChanged.connect(self._check_tab_focus)
         app.screenAdded.connect(self._watch)
         app.screenRemoved.connect(self._schedule)
         for screen in app.screens():
@@ -98,16 +239,159 @@ class WorkspaceLayouts(QObject):
     def _schedule(self, *_):
         self._timer.start()
 
+    def eventFilter(self, obj, event):
+        if obj == self.host and event.type() in (QEvent.Show, QEvent.WindowStateChange):
+            # Native frame margins are only reliable after the window is shown.
+            QTimer.singleShot(80 if event.type() == QEvent.WindowStateChange else 0,
+                              self, self._fit_host)
+        # Inspect the assigned rectangles after Qt has applied its layout.
+        if (obj != self.host and event.type() in (QEvent.Move, QEvent.Resize, QEvent.Show)
+                and obj.isFloating()):
+            self._schedule()
+        if self._panels and event.type() in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show):
+            self._fit.start()
+        return False
+
+    def _fit_host(self):
+        host = self.host
+        if not host.isVisible() or host.isMaximized() or host.isFullScreen() or host.isMinimized():
+            return
+        # DWM's visible border and fractional rounding can extend one to
+        # two device pixels beyond Qt's reported normal frame.
+        work = host.screen().availableGeometry().adjusted(2, 2, -2, -2)
+        frame = host.frameGeometry()
+        if work.contains(frame):
+            return
+        chrome = frame.size() - host.size()
+        host.resize(host.size().boundedTo(work.size() - chrome))
+        frame = host.frameGeometry()
+        x = max(work.left(), min(frame.left(), work.right() + 1 - frame.width()))
+        y = max(work.top(), min(frame.top(), work.bottom() + 1 - frame.height()))
+        host.move(x, y)
+
+    def _queue_fit(self, *_):
+        self._fit.start()
+
+    def _check_tab_focus(self, previous, current):
+        # Qt keeps the children of background docks in the Tab chain.
+        # Never leave keyboard input in a page parked outside the window.
+        if not self._panels or not current or current.window() != self.host or self.focus:
+            return
+        for dock in (*self._panels, *self.docks):
+            if dock.isAncestorOf(current) and not self.host.rect().intersects(dock.geometry()):
+                peers = [p for p in self.host.tabifiedDockWidgets(dock)
+                         if self.host.rect().intersects(p.geometry())]
+                for bar in self.host.findChildren(QTabBar, options=Qt.FindDirectChildrenOnly):
+                    if (bar.isVisible() and self.host.rect().intersects(bar.geometry())
+                            and any(p.windowTitle() == bar.tabText(bar.currentIndex())
+                                    for p in peers)):
+                        if previous == bar:
+                            peers[0].dismiss.setFocus()
+                        else:
+                            bar.setFocus()
+                        return
+
+    def _fit_panels(self):
+        requested, self._requested = self._requested, None
+        host = self.host
+        if not self.active or self.focus or not host.isVisible() or host.isMinimized():
+            return
+        host.layout().activate()
+        if requested and not requested.isFloating() and host.tabifiedDockWidgets(requested):
+            requested.raise_()
+        areas = {}
+        for dock in (*self._panels, *self.docks):
+            if dock.isVisible() and not dock.isFloating():
+                areas.setdefault(host.dockWidgetArea(dock), []).append(dock)
+        bounds = host.rect()
+        if host.statusBar().isVisible():
+            bounds.setBottom(host.statusBar().y() - 1)
+        bars = host.findChildren(QTabBar, options=Qt.FindDirectChildrenOnly)
+        previous, self._last_merge = self._last_merge, {}
+        for area, group in areas.items():
+            # Qt parks inactive tabs outside the window. Only the current
+            # page of each tab stack consumes space.
+            slots = [d for d in group if host.rect().intersects(d.geometry())
+                     or not host.tabifiedDockWidgets(d)]
+            panels = [d for d in slots if d in self._panels or any(
+                p in self._panels for p in host.tabifiedDockWidgets(d))]
+            if not panels:
+                continue
+            rects = [d.geometry() for d in slots]
+            rects.extend(b.geometry() for b in bars if b.isVisible()
+                         and host.rect().intersects(b.geometry())
+                         and any(d.windowTitle() == b.tabText(b.currentIndex()) for d in slots))
+            if len(slots) == 1:
+                # All pages share one column. Keep even an oversized page
+                # docked, with the title and tab bar outside its scroll area.
+                height = bounds.bottom() + 1 - slots[0].y() - sum(r.height() for r in rects[1:])
+                for page in group:
+                    if page in self._panels:
+                        page.fit_column(height)
+                continue
+            if all(bounds.contains(r) and not any(r.intersects(other) for other in rects[:i])
+                   for i, r in enumerate(rects)):
+                continue
+            # Keep the built-in sidebar separate unless even one panel
+            # alongside it overflows at the current window size.
+            merge = panels if len(panels) > 1 else slots
+            # Do not spin on a layout Qt refuses to change.
+            state = tuple((d.objectName(), d.geometry().getRect()) for d in slots)
+            self._last_merge[area] = state
+            if previous.get(area) == state:
+                continue
+            focused = QApplication.focusWidget()
+            current = next((d for d in panels if focused and d.isAncestorOf(focused)), None)
+            target = requested if requested in merge else current or panels[-1]
+            anchor = max(merge, key=lambda d: len(host.tabifiedDockWidgets(d)))
+            moving = [page for dock in merge if dock != anchor
+                      for page in (dock, *host.tabifiedDockWidgets(dock))
+                      if page in group]
+            for dock in moving:
+                host.tabifyDockWidget(anchor, dock)
+            target.raise_()
+            if current == target and focused:
+                focused.setFocus()
+            self._requested = target
+            self._fit.start()
+        for bar in bars:
+            if not bar.isVisible():
+                continue
+            bar.setFocusPolicy(Qt.StrongFocus if host.rect().intersects(bar.geometry())
+                               else Qt.NoFocus)
+            if bar.elideMode() != Qt.ElideNone:
+                bar.setAccessibleName("停靠面板")
+                bar.setElideMode(Qt.ElideNone)
+                bar.setUsesScrollButtons(True)
+            # Re-docking can preserve an obsolete scroll offset. Ask Qt
+            # to reveal the selected tab without switching the dock page.
+            index = bar.currentIndex()
+            if (bar.count() > 1 and bar.tabRect(index).width() <= bar.width()
+                    and not bar.rect().contains(bar.tabRect(index))):
+                with QSignalBlocker(bar):
+                    bar.setCurrentIndex(0 if index else 1)
+                    bar.setCurrentIndex(index)
+
     def attach(self, dock, area):
         self._panels[dock] = area
+        dock.installEventFilter(self)
         if not self.host.restoreDockWidget(dock):
             self.host.addDockWidget(area, dock)
         dock.show()
+        dock.dockLocationChanged.connect(self._queue_fit)
+        self._requested = dock
+        self._fit.start()
         self.recover()
         self.changed.emit()
 
-    def detach(self, dock):
+    def forget(self, dock):
+        """Remove Python references even if Qt already destroyed the dock."""
+        if self._requested is dock:
+            self._requested = None
         self._panels.pop(dock, None)
+
+    def detach(self, dock):
+        self.forget(dock)
         self.host.removeDockWidget(dock)
         self.changed.emit()
 
@@ -194,6 +478,7 @@ class WorkspaceLayouts(QObject):
             self.host.addDockWidget(area, dock)
             dock.show()
         self.host.resizeDocks(self.docks, self._default_widths(self.host.width()), Qt.Horizontal)
+        self._fit.start()
         self.changed.emit()
 
     @staticmethod
@@ -254,6 +539,7 @@ class WorkspaceLayouts(QObject):
             return False
         if geometry and not self.host.isFullScreen():
             self.host.restoreGeometry(geometry)
+            QTimer.singleShot(0, self, self._fit_host)
         self.recover()
         self.changed.emit()
         return True
@@ -328,13 +614,29 @@ class WorkspaceLayouts(QObject):
                 if dock.isFloating() and not dock.isHidden()]
 
     def recover(self, *, force=False):
+        if self._panels:
+            self._fit.start()
         screens = QApplication.screens()
         if not screens:
             return
         rects = [s.availableGeometry() for s in screens]
         preferred = screens.index(self.host.screen()) if self.host.screen() in screens else 0
         _place(self.host, rects, preferred)
-        for i, dock in enumerate(self.floating()):
-            _place(dock, rects, preferred, force=force, shift=i * 46)
+        occupied = []
+        windows = self.floating()
+        crowded = set()
+        for dock in windows:
+            _place(dock, rects, preferred, force=force)
+            frame = dock.frameGeometry()
+            screen = rects[preferred] if force else dock.screen().availableGeometry()
+            if force or not screen.contains(frame) or any(frame.intersects(r) for r in occupied):
+                dest = _free_frame(frame, screen, occupied, self.host.frameGeometry())
+                if dest != frame:
+                    dock.move(dest.topLeft())
+                if any(dest.intersects(r) for r in occupied):
+                    crowded.add(dock.screen())
+            occupied.append(dock.frameGeometry())
             if force:
                 dock.raise_()
+        for screen in crowded:
+            _tile_floating([d for d in windows if d.screen() == screen], screen.availableGeometry())

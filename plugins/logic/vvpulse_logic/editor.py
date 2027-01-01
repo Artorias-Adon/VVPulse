@@ -4,14 +4,18 @@ from copy import deepcopy
 from html import escape
 import json
 from pathlib import Path
+from weakref import ref
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QSizePolicy,
     QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
+
+from shiboken6 import isValid
+from vvpulse.sdk import PluginError
 
 from . import runtime_at
 from .compiler import (
@@ -23,7 +27,8 @@ from .preview import Preview
 
 
 _STYLE = """
-QDialog#logicEditor, QDialog#logicForm, QWidget#panel {background: white;}
+QDialog#logicEditor, QDialog#logicForm, QDialog#logicDiagnostics, QWidget#panel,
+QWidget#graphPanel {background: white;}
 QFrame#header {background: #142e49;}
 QLabel, QCheckBox {font-size: 13px; color: #294762; background: transparent;}
 QLabel#title {font-size: 17px; color: white; font-weight: 600;}
@@ -41,15 +46,37 @@ QPushButton#action {background: #007f76; color: white; border-color: #007f76;}
 QPushButton#action:hover, QPushButton#action:focus {background: #006c62;}
 QPushButton#remove:enabled {color: #a54835;}
 QPushButton:disabled {color: #91a6b6; background: #eff4f7; border-color: #e6edf3;}
-QComboBox, QLineEdit, QTableWidget {
+QWidget#graphPanel QPushButton {padding-left: 5px; padding-right: 5px;}
+QComboBox, QLineEdit, QTableView {
     font-size: 13px; background: white; color: #183650; border: 1px solid #ccd9e4;
     padding: 5px; border-radius: 5px; selection-background-color: #d7f3ee;
     selection-color: #00675f;}
 QComboBox QAbstractItemView {background: white; color: #183650;}
-QTableWidget {padding: 0; alternate-background-color: #f6f9fb;}
+QTableView {padding: 0; alternate-background-color: #f6f9fb;}
 QTableWidget QLineEdit {padding: 0;}
+QTabWidget::pane {background: white; border: 1px solid #cad9e4;}
+QTabBar::tab {background: #eef4f8; color: #294762; padding: 7px 16px;}
+QTabBar::tab:selected {background: #00766d; color: white;}
 QHeaderView::section {color: #4a677f; background: #eef4f8; border: none; padding: 6px 4px;}
 QSplitter::handle {background: #e1eaf1;}
+"""
+
+_NIGHT = """
+QDialog#logicEditor, QDialog#logicForm, QDialog#logicDiagnostics, QWidget#panel,
+QTabWidget::pane, QWidget#graphPanel {background: #162637;}
+QLabel, QCheckBox {color: #e4eef8;}
+QLabel#hint {color: #b5c9db;}
+QLabel#error, QPushButton#remove:enabled {color: #ffac8a;}
+QLabel#time {color: #69e1d0;}
+QPushButton, QTabBar::tab {background: #233d54; color: #eef6fc; border-color: #486782;}
+QPushButton:focus, QPushButton:hover {background: #315677; border-color: #72d8ca;}
+QPushButton:disabled {background: #1b2d3e; color: #8ea6ba; border-color: #2b4056;}
+QComboBox, QComboBox QAbstractItemView, QLineEdit, QTableView, QPlainTextEdit {
+    color: #e2edf6; background: #101e2c; border-color: #405973;
+    selection-background-color: #174e50; selection-color: #c9fff6;}
+QTableView {alternate-background-color: #1a2d40;}
+QHeaderView::section {background: #253e55; color: #bfd9ee;}
+QSplitter::handle {background: #405973;}
 """
 
 
@@ -242,18 +269,93 @@ class NodeForm(QDialog):
         self.node = result
         super().accept()
 
+    def discard(self):
+        self.graph = self.node = self.original = None
+        self.names.clear()
+        self.identifier.clear()
+        self.error.clear()
+        for edit in self.numbers.values():
+            edit.clear()
+        for combo in self.args:
+            combo.clear()
+        self.reject()
+
+
+class _Scope:
+    """One UI call. QObject destruction must be able to stop work without Qt."""
+
+    def __init__(self, grant):
+        self.grant = grant
+        self.generation = grant.generation if grant is not None else None
+        self.job = self.unsubscribe = None
+        self.closed = False
+
+    def authorized(self):
+        return self.grant is None or (
+            self.grant.active and self.grant.generation is self.generation)
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        job, self.job = self.job, None
+        if job is not None:
+            job.close()
+        unsubscribe, self.unsubscribe = self.unsubscribe, None
+        if unsubscribe is not None:
+            unsubscribe()
+
+
+def _capture_session(parent):
+    # The caller can be a nested Simulation dialog. Never search other windows
+    # or borrow a grant from an earlier call to this editor.
+    while parent is not None:
+        capture = getattr(parent, "plugin_session", None)
+        if callable(capture):
+            grant = capture()
+            if grant is None or not grant.active:
+                raise PluginError("逻辑编辑会话不可用")
+            return grant
+        parent = parent.parentWidget()
+    return None
+
+
+def run_editor(parent, graph=None, *, embedded=False):
+    grant = _capture_session(parent)
+    dialog = LogicEditor(parent, graph, embedded=embedded, grant=grant)
+    try:
+        if dialog.exec() and isValid(dialog) and dialog.scope.authorized():
+            return dialog.applied_graph if embedded else dialog.runtime
+        return None
+    finally:
+        # exec can throw or exit because an ancestor has already been deleted.
+        if isValid(dialog):
+            dialog.deleteLater()
 
 
 class LogicEditor(QDialog):
     """Author /2 on a private copy. Run /1 only through its existing Preview."""
 
-    def __init__(self, parent=None, graph=None, *, embedded=False):
+    def __init__(self, parent=None, graph=None, *, embedded=False, grant=None):
         super().__init__(parent)
+        scope = self.scope = _Scope(grant)
+        editor = ref(self)
+
+        def destroyed():
+            scope.close()
+            window = editor()
+            if window is not None:
+                # Only drop Python references. QWidget children are tearing down.
+                window._drop_state()
+                window.diagnostics = None
+
+        self.destroyed.connect(destroyed)
         self.setObjectName("logicEditor")
         self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
         self.setWindowTitle("VVPulse · 逻辑计算图")
-        self.setStyleSheet(_STYLE)
-        self.setMinimumSize(740, 470)
+        self.diagnostics = None
+        self.dark = self.palette().color(QPalette.Window).lightness() < 128
+        self.setMinimumSize(620, 400)
         screen = self.screen().availableGeometry()
         self.resize(min(1190, screen.width() - 50), min(745, screen.height() - 75))
         self.runtime = None
@@ -277,6 +379,8 @@ class LogicEditor(QDialog):
         head.addWidget(_button("打开…", self.open_file, "dark", QKeySequence.Open))
         head.addWidget(_button("另存为…", self.save, "dark", QKeySequence.SaveAs))
         head.addWidget(_button("导出 C99…", self.export, "dark"))
+        self.scheme = _button("", lambda: self.set_dark(not self.dark), "dark")
+        head.addWidget(self.scheme)
         outer.addWidget(header)
         split = QSplitter()
         split.setChildrenCollapsible(False)
@@ -291,6 +395,8 @@ class LogicEditor(QDialog):
         self.message = _label("", "hint")
         self.message.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         controls.addWidget(self.message, 1)
+        self.inspect_button = _button("离线诊断…", self.inspect, key="Ctrl+D")
+        controls.addWidget(self.inspect_button)
         controls.addWidget(_button("复位", self.reset))
         single = _button("单步", self.step, "action")
         single.setToolTip("计算一拍  Ctrl+Enter")
@@ -302,15 +408,140 @@ class LogicEditor(QDialog):
         self.submit = _button("应用到实验" if embedded else "在工作台查看", self.publish)
         controls.addWidget(self.submit)
         controls.addWidget(_button("关闭", self.reject))
+        if parent is not None and grant is None:
+            warning = _label("宿主不支持实时撤权和工程切换通知，请先关闭此窗口再切换工程。", "error")
+            warning.setContentsMargins(12, 0, 12, 0)
+            outer.addWidget(warning)
         outer.addLayout(controls)
         if graph is not None and compile_graph(graph).schema != DISCRETE:
             raise ValueError("编辑器需要 vvpulse.logic/2 离散控制图")
         self._replace(graph)
+        self.set_dark(self.dark)
+        if grant is not None:
+            def invalidate():
+                window = editor()
+                if window is not None and isValid(window):
+                    window._invalidate()
+
+            try:
+                scope.unsubscribe = grant.on_invalidated(invalidate)
+            except Exception:
+                self.deleteLater()
+                raise
+
+    def _live(self):
+        if self.scope.closed:
+            return False
+        if not self.scope.authorized():
+            self._invalidate()
+            return False
+        return True
+
+    def _drop_state(self):
+        self.runtime = self.applied_graph = self.session = self.program = None
+        self.ticks, self.snapshot = 0, {}
+        self.graph = {}
+        self._saved = {}
+        self._undo, self._redo = [], []
+        self.dirty = False
+        self.entries, self.indices, self.selected = {}, {}, None
+
+    def _invalidate(self):
+        if self.scope.closed:
+            return
+        self.scope.close()
+        self._close_diagnostics()
+        self.setEnabled(False)
+        self._drop_state()
+        self.diagram.load(dict(inputs=[], nodes=[], input_units={}, output_units={}), None)
+        self.inputs.setRowCount(0)
+        self.results.setRowCount(0)
+        for widget in (self.name, self.period, self.detail, self.clock, self.message):
+            widget.clear()
+            widget.setToolTip("")
+        # Cancel nested event loops, including a dirty confirmation. Do not
+        # open a second confirmation while the Studio is expiring this call.
+        for dialog in self.findChildren(QDialog, options=Qt.FindDirectChildrenOnly):
+            if isinstance(dialog, (NodeForm, Preview)):
+                dialog.discard()
+            elif isinstance(dialog, (QMessageBox, QFileDialog)):
+                dialog.reject()
+        super().done(QDialog.Rejected)
+
+    def set_dark(self, dark):
+        if self.scope.closed:
+            return
+        self.dark = dark
+        self.scheme.setText("浅色" if dark else "深色")
+        self.setStyleSheet(_STYLE + (_NIGHT if dark else ""))
+        self.diagram.set_dark(dark)
+        for key in self.graph["outputs"]:
+            for col in range(3):
+                self.results.item(self.indices[key], col).setForeground(self._output_color())
+
+    def _output_color(self):
+        return QColor("#69e1d0" if self.dark else "#00786e")
+
+    def inspect(self):
+        from .diagnostics import Diagnostics
+        from .inspection import inspect_graph
+
+        if not self._live():
+            return
+        if self.diagnostics is not None:
+            self.diagnostics.raise_()
+            return
+        self._finish_input()
+        try:
+            info = inspect_graph(self._candidate())
+        except ValueError as exc:
+            self._status(f"结构检查失败，{exc}", True)
+            return
+        dialog = Diagnostics(self, info, self._pending())
+        if not self._live():
+            dialog.deleteLater()
+            return
+        self.diagnostics = dialog
+        self.scope.job = dialog.job
+        dialog.finished.connect(self._diagnostics_finished)
+        dialog.destroyed.connect(self._diagnostics_destroyed)
+        dialog.open()
+
+    def _diagnostics_destroyed(self):
+        self.diagnostics = None
+        self.scope.job = None
+
+    def _diagnostics_finished(self):
+        dialog, self.diagnostics = self.diagnostics, None
+        self.scope.job = None
+        dialog.finished.disconnect(self._diagnostics_finished)
+        dialog.destroyed.disconnect(self._diagnostics_destroyed)
+        dialog.deleteLater()
+
+    def _close_diagnostics(self):
+        if self.diagnostics is not None and isValid(self.diagnostics):
+            self.diagnostics.reject()
+
+    def deleteLater(self):
+        # Stop as soon as deletion is requested, before DeferredDelete and
+        # before Qt starts tearing down the editor's many child objects.
+        self.scope.close()
+        self._close_diagnostics()
+        self.runtime = self.applied_graph = None
+        super().deleteLater()
+
+    def done(self, result):
+        if not self._live():
+            return
+        self.scope.close()
+        self._close_diagnostics()
+        super().done(result)
 
     def _workspace(self):
         panel = QWidget()
-        panel.setObjectName("panel")
-        panel.setMinimumWidth(417)
+        panel.setObjectName("graphPanel")
+        panel.setAttribute(Qt.WA_StyledBackground)
+        panel.setMinimumWidth(360)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
@@ -321,8 +552,8 @@ class LogicEditor(QDialog):
         self.name.setAccessibleName("控制图名称")
         self.period = QLineEdit()
         self.period.setAccessibleName("采样周期，单位为纳秒")
-        self.period.setMaximumWidth(150)
-        self.period.setMinimumWidth(92)
+        self.period.setMaximumWidth(186)
+        self.period.setMinimumWidth(173)
         for field in (self.name, self.period):
             field.textChanged.connect(self._changed)
         form.addWidget(self.name, 1)
@@ -330,8 +561,8 @@ class LogicEditor(QDialog):
         form.addWidget(self.period)
         form.addWidget(_label("ns"))
         layout.addLayout(form)
-        tools = _row(margin=11)
-        tools.setSpacing(5)
+        tools = _row(margin=6)
+        tools.setSpacing(3)
         tools.addWidget(_button("＋ 输入", lambda: self.edit(op="input")))
         tools.addWidget(_button("＋ 节点", lambda: self.edit(op="const")))
         self.edit_button = _button("编辑", self.edit, key="F2")
@@ -362,7 +593,7 @@ class LogicEditor(QDialog):
     def _readings(self):
         panel = QWidget()
         panel.setObjectName("panel")
-        panel.setMinimumWidth(265)
+        panel.setMinimumWidth(230)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(11, 11, 11, 8)
         layout.setSpacing(8)
@@ -396,15 +627,20 @@ class LogicEditor(QDialog):
         return panel
 
     def _status(self, text, error=False):
-        self.message.setStyleSheet("color: #a13c15" if error else "")
+        self.message.setObjectName("error" if error else "hint")
+        self.message.style().unpolish(self.message)
+        self.message.style().polish(self.message)
         self.message.setText(text)
         self.message.setToolTip(escape(text))
 
     def _confirm(self):
-        return not self.dirty or QMessageBox.question(
+        if not self._live():
+            return False
+        confirmed = not self.dirty or QMessageBox.question(
             self, "尚未保存", "控制图有未保存的改动。要放弃这些改动并继续吗？",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) == QMessageBox.Yes
+        return self._live() and confirmed
 
     def reject(self):
         if self._confirm():
@@ -448,7 +684,7 @@ class LogicEditor(QDialog):
             for col, text in enumerate((key, "输出" if output else OPS[self.entries[key]["op"]], "—")):
                 item = _cell(text)
                 if output:
-                    item.setForeground(QColor("#00786e"))
+                    item.setForeground(self._output_color())
                 self.results.setItem(index, col, item)
         self.results.blockSignals(False)
         self.select(self.selected)
@@ -483,6 +719,9 @@ class LogicEditor(QDialog):
         return {key: self.inputs.item(i, 1).text() for i, key in enumerate(self.graph["inputs"])}
 
     def _changed(self):
+        if not self._live():
+            return
+        self._close_diagnostics()
         self.dirty = (
             self.name.text() != self._saved.get("name", "")
             or self.period.text() != str(self._saved["sample_ns"])
@@ -512,6 +751,8 @@ class LogicEditor(QDialog):
         self.redo_button.setEnabled(False)
 
     def _restore(self, redo):
+        if not self._live():
+            return
         source, dest = (self._redo, self._undo) if redo else (self._undo, self._redo)
         if not source:
             return
@@ -523,6 +764,8 @@ class LogicEditor(QDialog):
         self.redo_button.setEnabled(bool(self._redo))
 
     def edit(self, key=None, *, op=None):
+        if not self._live():
+            return
         creating = op is not None
         key = None if creating else key or self.selected
         if creating and len(self.entries) >= MAX_SLOTS:
@@ -532,10 +775,11 @@ class LogicEditor(QDialog):
             return
         form = NodeForm(self, self.graph, {"op": op} if creating else self.entries[key], creating=creating)
         try:
-            if form.exec():
+            if form.exec() and self._live() and isValid(form):
                 self._apply(form)
         finally:
-            form.deleteLater()
+            if isValid(form):
+                form.deleteLater()
 
     def _apply(self, form):
         self._remember()
@@ -574,6 +818,8 @@ class LogicEditor(QDialog):
         self._changed()
 
     def remove(self):
+        if not self._live():
+            return
         key = self.selected
         if key is None:
             return
@@ -599,8 +845,10 @@ class LogicEditor(QDialog):
             self._replace(None)
 
     def open_file(self):
+        if not self._live():
+            return
         path, _ = QFileDialog.getOpenFileName(self, "打开逻辑计算图", "", "计算图 (*.logic.json *.json)")
-        if not path:
+        if not self._live() or not path:
             return
         try:
             graph = read_json(path)
@@ -614,18 +862,21 @@ class LogicEditor(QDialog):
                 return
             dialog = Preview(self, program)
             try:
-                if dialog.exec() and self._confirm():
+                if dialog.exec() and self._confirm() and isValid(dialog):
                     self.runtime = dialog.runtime
                     self.accept()
             finally:
-                dialog.deleteLater()
+                if isValid(dialog):
+                    dialog.deleteLater()
         elif self._confirm():
             self._replace(graph)
             self.program = program
 
     def load_inputs(self):
+        if not self._live():
+            return
         path, _ = QFileDialog.getOpenFileName(self, "导入单拍输入", "", "输入文件 (*.json)")
-        if not path:
+        if not self._live() or not path:
             return
         try:
             data = read_json(path)
@@ -639,22 +890,26 @@ class LogicEditor(QDialog):
             self.inputs.item(row, 1).setText(str(value))
         self._status("下一拍输入已更新，点「单步」计算")
 
+    def _candidate(self):
+        if not self.graph["inputs"]:
+            raise ValueError("请添加至少一个输入")
+        if not self.graph["outputs"]:
+            raise ValueError("请编辑节点并勾选「设为输出」")
+        if not self.graph["nodes"]:
+            raise ValueError("请添加至少一个运算或常量节点")
+        period = self.period.text().strip()
+        if not period.isascii() or not period.isdigit() or len(period) > 19:
+            raise ValueError("采样周期须为正整数纳秒")
+        candidate = self.graph | {"sample_ns": int(period)}
+        if self.name.text():
+            candidate["name"] = self.name.text()
+        else:
+            candidate.pop("name", None)
+        return candidate
+
     def _compile(self):
         if self.program is None:
-            if not self.graph["inputs"]:
-                raise ValueError("请添加至少一个输入")
-            if not self.graph["outputs"]:
-                raise ValueError("请编辑节点并勾选「设为输出」")
-            if not self.graph["nodes"]:
-                raise ValueError("请添加至少一个运算或常量节点")
-            period = self.period.text().strip()
-            if not period.isascii() or not period.isdigit() or len(period) > 19:
-                raise ValueError("采样周期须为正整数纳秒")
-            candidate = self.graph | {"sample_ns": int(period)}
-            if self.name.text():
-                candidate["name"] = self.name.text()
-            else:
-                candidate.pop("name", None)
+            candidate = self._candidate()
             self.program = compile_graph(candidate)
             self.graph = candidate
         return self.program
@@ -666,13 +921,15 @@ class LogicEditor(QDialog):
         self._write(True)
 
     def _write(self, c99):
+        if not self._live():
+            return
         try:
             program = self._compile()
             caption = "导出 C99 到新文件" if c99 else "另存为新计算图"
             pattern = "C99 源文件 (*.c)" if c99 else "计算图 (*.logic.json)"
             path, _ = QFileDialog.getSaveFileName(
                 self, caption, "", pattern, options=QFileDialog.DontConfirmOverwrite)
-            if not path:
+            if not self._live() or not path:
                 return
             dest = Path(path)
             if not dest.suffix:
@@ -697,10 +954,15 @@ class LogicEditor(QDialog):
             return
         self._status(f"已保存 {dest.name}")
 
-    def step(self):
-        # Finish editing a table cell even when Ctrl+Enter was pressed there.
+    def _finish_input(self):
+        # A shortcut can fire while the value is still inside the cell editor.
         if self.focusWidget() is not None and self.inputs.isAncestorOf(self.focusWidget()):
             self.inputs.setFocus(Qt.ShortcutFocusReason)
+
+    def step(self):
+        if not self._live():
+            return
+        self._finish_input()
         try:
             program = self._compile()
             if self.session is None:
@@ -709,6 +971,8 @@ class LogicEditor(QDialog):
             self.session.step(values)
         except ValueError as exc:
             self._status(f"第 {self.ticks + 1} 拍未执行，{exc}", True)
+            return
+        if not self._live():
             return
         self.ticks += 1
         self.snapshot = self.session.snapshot()
@@ -730,6 +994,9 @@ class LogicEditor(QDialog):
         return (self.ticks - 1) * self.program.sample_ns
 
     def reset(self):
+        if self.scope.closed:
+            return
+        self._close_diagnostics()
         if self.session is not None:
             self.session.reset()
         self.ticks = 0
@@ -746,6 +1013,8 @@ class LogicEditor(QDialog):
         self._status("已复位，下一拍从初值开始")
 
     def publish(self):
+        if not self._live():
+            return
         if self.embedded:
             try:
                 self._compile()

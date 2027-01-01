@@ -85,8 +85,9 @@ def _font(size, bold=False):
 
 
 class _Card(QGraphicsItem):
-    def __init__(self, node, unit, output):
+    def __init__(self, node, unit, output, dark):
         super().__init__()
+        self.dark = dark
         self.key = node["id"]
         self.active = False
         self.op = node["op"]
@@ -95,6 +96,9 @@ class _Card(QGraphicsItem):
         self.unit = unit
         self.color = ("#007b70" if output else "#97611b" if self.op == "delay" else
                       "#2865ae" if self.op == "input" else "#4b6179")
+        if dark:
+            self.color = ("#6fe0cb" if output else "#ffc378" if self.op == "delay" else
+                          "#8fcbff" if self.op == "input" else "#b1c8dd")
         self.value = None
         self.setCursor(Qt.PointingHandCursor)
         self.show_value(None)
@@ -119,8 +123,9 @@ class _Card(QGraphicsItem):
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor("#130e304d"))
         painter.drawRoundedRect(rect.translated(0, 3), 9, 9)
-        painter.setPen(QPen(QColor("#078579" if self.active else "#bdcede"), 2.5 if self.active else 1))
-        painter.setBrush(QColor("#153854" if self.active else "#ffffff"))
+        border = "#4c6881" if self.dark else "#bdcede"
+        painter.setPen(QPen(QColor("#078579" if self.active else border), 2.5 if self.active else 1))
+        painter.setBrush(QColor("#153854" if self.active else "#20364b" if self.dark else "#ffffff"))
         painter.drawRoundedRect(rect, 9, 9)
         accent = "#80e4d1" if self.active else self.color
         painter.setPen(Qt.NoPen)
@@ -130,8 +135,8 @@ class _Card(QGraphicsItem):
         painter.setFont(_font(12, True))
         painter.drawText(QRectF(23, 4, _WIDTH - 28, 25), Qt.AlignVCenter, self.header)
         for y, text, px, bold, color in (
-            (27, self.key, 16, True, "#ffffff" if self.active else "#153854"),
-            (52, self.reading, 14, False, "#d8e9f5" if self.active else "#345470"),
+            (27, self.key, 16, True, "#ffffff" if self.active or self.dark else "#153854"),
+            (52, self.reading, 14, False, "#d8e9f5" if self.active or self.dark else "#345470"),
         ):
             font = _font(px, bold)
             painter.setFont(font)
@@ -152,6 +157,7 @@ class Diagram(QGraphicsView):
         self.setAccessibleName("逻辑依赖图")
         self.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
         self.setBackgroundBrush(QColor("#f1f6fa"))
+        self.dark = False
         self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -162,6 +168,12 @@ class Diagram(QGraphicsView):
         self._values = {}
         self._auto_fit = True
         self._active = None
+
+    def set_dark(self, dark):
+        if dark != self.dark:
+            self.dark = dark
+            self.setBackgroundBrush(QColor("#101c2b" if dark else "#f1f6fa"))
+            self._draw(self._active)
 
     def load(self, graph, active):
         self._nodes = {name: {"id": name, "op": "input"} for name in graph["inputs"]}
@@ -190,7 +202,7 @@ class Diagram(QGraphicsView):
         if nodes:
             positions = _layout(nodes, self._outputs)
             for key, node in nodes.items():
-                item = _Card(node, self._units.get(key), key in self._outputs)
+                item = _Card(node, self._units.get(key), key in self._outputs, self.dark)
                 item.active = key == active
                 item.setPos(positions[key])
                 if key in self._values:
@@ -302,16 +314,16 @@ class Diagram(QGraphicsView):
         painter.resetTransform()
         area = self.viewport().rect()
         if not self.cards:
-            painter.setPen(QColor("#244866"))
+            painter.setPen(QColor("#e2edf5" if self.dark else "#244866"))
             painter.setFont(_font(18, True))
             painter.drawText(area.translated(0, -24), Qt.AlignCenter, "从输入端开始构图")
             painter.setFont(_font(13))
-            painter.setPen(QColor("#567189"))
+            painter.setPen(QColor("#b5c9db" if self.dark else "#567189"))
             painter.drawText(area.translated(0, 8), Qt.AlignCenter, "添加输入和运算节点，再将结果设为输出")
             painter.drawText(area.translated(0, 31), Qt.AlignCenter, "也可打开已有的 .logic.json 文件")
         elif len(self._nodes) > _OVERVIEW_LIMIT:
             painter.setFont(_font(12))
-            painter.setPen(QColor("#39556d"))
+            painter.setPen(QColor("#b5c9db" if self.dark else "#39556d"))
             painter.drawText(area.adjusted(8, 4, -8, -4), Qt.AlignTop,
                              f"仅显示所选节点及相邻节点，最多 {_NEIGHBORS} 项")
         painter.restore()

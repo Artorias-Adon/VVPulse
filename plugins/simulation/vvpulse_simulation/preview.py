@@ -108,6 +108,8 @@ class Preview(QDialog):
         buttons.button(QDialogButtonBox.Cancel).setText("取消")
         self.export = buttons.addButton("导出轨迹…", QDialogButtonBox.ActionRole)
         self.export.clicked.connect(self.save)
+        self.verify = buttons.addButton("验证误差…", QDialogButtonBox.ActionRole)
+        self.verify.clicked.connect(self.verify_interval)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -171,6 +173,7 @@ class Preview(QDialog):
             self.apply_button.setEnabled(False)
 
     def invalidate(self):
+        self.verify.setEnabled(False)
         self.summary.setText("参数已更改，请重新计算。")
         self.export.setEnabled(False)
         self.submit.setEnabled(False)
@@ -216,7 +219,13 @@ class Preview(QDialog):
         self.plot.show()
         self.summary.setText(text)
         self.export.setEnabled(True)
+        self.verify.setEnabled(self.trace.rmse_v is not None)
         self.submit.setEnabled(True)
+
+    def verify_interval(self):
+        from .analysis_ui import open_analysis
+        if self.trace is not None and self.trace.rmse_v is not None:
+            open_analysis(self, self.trace, self.source)
 
     def mark(self, index):
         self.plot.locate(index.row())

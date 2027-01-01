@@ -41,11 +41,26 @@ def local_file(path: str | Path) -> Path:
 
 
 def checked_path(path: str | Path) -> Path:
+    return _checked_path(path, history=False)
+
+
+def _checked_path(path: str | Path, *, history: bool) -> Path:
     result = local_file(os.path.abspath(local_file(path)))
     if os.name == "nt":
         from ctypes import windll
         if windll.kernel32.GetDriveTypeW(result.anchor) not in (2, 3, 5, 6):
             raise ProjectError("请选择本地磁盘")
+        if history:
+            # Only add the Win32 long-path prefix internally, after normalising
+            # a local drive path. Inspect the very same spelling used for I/O.
+            if not re.fullmatch(r"[a-zA-Z]:\\", result.anchor):
+                raise ProjectError("请选择普通本地文件")
+            for component in result.parts[1:]:
+                # On Python 3.12 is_reserved() checks only the final name.
+                local_file(component)
+                if component.endswith((" ", ".")) or re.search(r'[\x00-\x1f<>\"|?*]', component):
+                    raise ProjectError("请选择普通本地文件")
+            result = Path("\\\\?\\" + str(result))
         # Do not descend into a junction, symlink or cloud placeholder.
         for part in (*reversed(result.parents), result):
             try:
@@ -413,6 +428,15 @@ def save_document(document: Document, stamp: FileStamp, history) -> FileStamp:
     previous = _unchanged(stamp)
     if data != previous:
         with _writer(target):
-            history.backup(target, _unchanged(stamp))
-            _atomic(target, data, before_replace=lambda: _unchanged(stamp))
+            previous = _unchanged(stamp)
+            transaction = getattr(history, "_replacement", None)
+            if transaction is None:
+                history.backup(target, previous)
+                _atomic(target, data, before_replace=lambda: _unchanged(stamp))
+            else:
+                with transaction(target, previous) as verify:
+                    def ready():
+                        verify()
+                        _unchanged(stamp)
+                    _atomic(target, data, before_replace=ready)
     return FileStamp(target, sha256(data).hexdigest())

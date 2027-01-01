@@ -33,13 +33,9 @@ def runtime_at(program: Program, snapshot: dict[str, float], timestamp_ns: int) 
 
 def edit_graph(parent, graph: dict | None) -> dict | None:
     """Return only an explicitly applied private copy, never a Studio runtime."""
-    from .editor import LogicEditor
+    from .editor import run_editor
 
-    dialog = LogicEditor(parent, graph, embedded=True)
-    try:
-        return dialog.applied_graph if dialog.exec() else None
-    finally:
-        dialog.deleteLater()
+    return run_editor(parent, graph, embedded=True)
 
 
 class Logic:
@@ -49,13 +45,9 @@ class Logic:
     capabilities = {("compile_graph", 1): compile_graph, ("edit_graph", 1): edit_graph}
 
     def open(self, parent: object) -> Runtime | None:
-        from .editor import LogicEditor
+        from .editor import run_editor
 
-        dialog = LogicEditor(parent)
-        try:
-            return dialog.runtime if dialog.exec() else None
-        finally:
-            dialog.deleteLater()
+        return run_editor(parent)
 
 
 provider = Logic()

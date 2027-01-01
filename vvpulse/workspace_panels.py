@@ -5,8 +5,10 @@ from types import MappingProxyType
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QInputDialog, QWidget
+from shiboken6 import isValid
 
 from . import sdk
+from .plugin_lifecycle import Lifetime
 from .workspace import Pane
 
 _AREAS = {
@@ -21,42 +23,61 @@ class _Subscription:
     def __init__(self, session, callback, interval):
         self.session, self.callback = session, callback
         self.pending = {}
+        self.reset_pending = False
+        self.sending = False
         self.timer = None
         if interval:
             self.timer = QTimer(session.dock, singleShot=True, interval=interval)
             self.timer.timeout.connect(self.flush)
 
-    def send(self, changes, reset):
-        if self.timer is None or reset:
+    def stage(self, changes, reset):
+        # Stage every recipient before the first callback can enter a modal loop.
+        # Merge by key, never by sample time (legal playback can go backwards).
+        if reset:
+            self.pending.clear()
+            self.reset_pending = True
             if self.timer is not None:
                 self.timer.stop()
-                self.pending.clear()
-            self.callback(changes, reset=reset)
-        else:
-            self.pending.update(changes)
-            if not self.timer.isActive():
-                self.timer.start()
+        self.pending.update(changes)
+
+    def dispatch(self):
+        if self.sending or self.callback is None:
+            return
+        if self.timer is None or self.reset_pending:
+            self.flush()
+        elif self.pending and not self.timer.isActive():
+            self.timer.start()
 
     def flush(self):
-        if self.callback is None:
+        if self.callback is None or self.sending:
             return
-        if not self.session.active:
-            self.session.close()
-            return
-        values, self.pending = self.pending, {}
+        self.sending = True
         try:
-            self.callback(MappingProxyType(values), reset=False)
+            while self.callback is not None and (self.reset_pending or self.pending):
+                if not self.session.active:
+                    self.session.close()
+                    return
+                values, self.pending = self.pending, {}
+                reset, self.reset_pending = self.reset_pending, False
+                self.callback(MappingProxyType(values), reset=reset)
+                if self.timer is not None and self.pending and not self.reset_pending:
+                    self.timer.start()
+                    break
         except Exception:
             self.session.close(failed=True)
+        finally:
+            self.sending = False
 
     def cancel(self):
         self.session.check_thread()
         self.session.subscriptions.discard(self)
         self.pending.clear()
+        self.reset_pending = False
         self.callback = None
         if self.timer is not None:
-            self.timer.stop()
-            self.timer.deleteLater()
+            if isValid(self.timer):
+                self.timer.stop()
+                self.timer.deleteLater()
             self.timer = None
 
 
@@ -67,6 +88,7 @@ class _Session:
         self._owner = get_ident()
         self._epoch = epoch
         self._generation = manager.generation
+        self._life = Lifetime(lambda: self.active)
         self._revision = self._token = None
         self.subscriptions = set()
         self.themes = {}
@@ -78,16 +100,25 @@ class _Session:
     @property
     def active(self):
         self.check_thread()
-        if self._manager is None or self._generation is not self._manager.generation:
+        if (self._manager is None or self._generation is not self._manager.generation
+                or not isValid(self.dock)):
             return False
         host = self._manager.host
-        return (host.runtime is not None and host.access.plugin_epoch(self.provider.id) == self._epoch
+        return (host._calls.available() and host.runtime is not None
+                and host.access.plugin_epoch(self.provider.id) == self._epoch
                 and host.access.permits("plugin", self.provider))
 
     def _require(self):
         if not self.active:
             raise sdk.PluginError("面板授权已失效，请从插件中心重新打开")
         return self._manager.host
+
+    @property
+    def generation(self):
+        return self._life.generation
+
+    def on_invalidated(self, callback):
+        return self._life.on_invalidated(callback)
 
     @property
     def project(self):
@@ -151,6 +182,7 @@ class _Session:
         self.themes.clear()
         for item in tuple(self.subscriptions):
             item.cancel()
+        self._life._finish()
         self.dock = None
 
 
@@ -160,13 +192,16 @@ class WorkspacePanels:
     def __init__(self, host):
         self.host = host
         self.generation = object()
+        self._publication = None
         self.sessions = {}
         self._opening = False
         self._owner = get_ident()
         host.destroyed.connect(self._destroyed)
 
     def _destroyed(self):
+        self.host._calls.shutdown()
         self.generation = object()
+        self._publication = None
         for session in tuple(self.sessions.values()):
             session.invalidate()
         self.sessions.clear()
@@ -177,7 +212,7 @@ class WorkspacePanels:
         if self._owner != get_ident() or self._opening:
             raise sdk.PluginError("请在工作台线程完成当前面板操作后重试")
         host = self.host
-        if host.runtime is None:
+        if not host._calls.available() or host.runtime is None:
             raise sdk.PluginError("请先打开工程，再选择插件面板")
         if type(provider) is not sdk.Plugin:
             raise sdk.PluginError("此入口不支持插件面板")
@@ -217,6 +252,7 @@ class WorkspacePanels:
         dock.setStyleSheet(host._sheet)
         dock.update_icons()
         session = _Session(self, provider, key, dock, epoch)
+        dock.destroyed.connect(lambda *_: self._pane_destroyed(session))
         try:
             content = spec.create(dock, session)
             if not session.active:
@@ -226,7 +262,8 @@ class WorkspacePanels:
             dock.setWidget(content)
         except Exception:
             session.invalidate()
-            dock.deleteLater()
+            if isValid(dock):
+                dock.deleteLater()
             raise
         self.sessions[key] = session
         dock.closed.connect(session.close)
@@ -254,14 +291,28 @@ class WorkspacePanels:
             dock = self.sessions[key].dock
             dock.show()
             dock.raise_()
+            if dock.isFloating():
+                dock.activateWindow()
             dock.widget().setFocus()
+
+    def _pane_destroyed(self, session):
+        if self.sessions.get(session.key) is not session:
+            return
+        self.sessions.pop(session.key)
+        self.host.layouts.forget(session.dock)
+        session.invalidate()
+        if self.host is not None and isValid(self.host):
+            self._refresh_menu()
 
     def drop(self, session, *, failed=False):
         dock = session.dock
         if self.sessions.get(session.key) is not session:
             return
         self.sessions.pop(session.key)
+        self.host.layouts.forget(dock)
         session.invalidate()
+        if self.host is None or not isValid(self.host) or not isValid(dock):
+            return
         self.host.layouts.detach(dock)
         dock.deleteLater()
         self._refresh_menu()
@@ -275,6 +326,7 @@ class WorkspacePanels:
                 session.close()
 
     def close_all(self):
+        self._publication = None
         self.generation = object()
         for session in tuple(self.sessions.values()):
             session.close()
@@ -302,20 +354,23 @@ class WorkspacePanels:
                 session.close(failed=True)
 
     def publish(self, changed=None, *, reset=False):
-        """Share one detached delta per batch. Never copy an entire live map."""
-        self.prune()
+        """A nested publication supersedes the older dispatch, including resets."""
+        revision = self._publication = object()
         runtime = self.host.runtime
         values = None
+        recipients = []
         for session in tuple(self.sessions.values()):
             if not session.subscriptions or not session.active:
                 continue
             if values is None:
                 samples = runtime.snapshot() if reset else {key: runtime.latest(key) for key in changed}
                 values = MappingProxyType(samples)
-            try:
-                for item in tuple(session.subscriptions):
-                    if (session.active and runtime is self.host.runtime
-                            and item in session.subscriptions):
-                        item.send(values, reset)
-            except Exception:
-                session.close(failed=True)
+            for item in session.subscriptions:
+                item.stage(values, reset)
+                recipients.append(item)
+        # Closing an unauthorized panel can also enter another event loop.
+        self.prune()
+        for item in recipients:
+            if self._publication is not revision:
+                break
+            item.dispatch()

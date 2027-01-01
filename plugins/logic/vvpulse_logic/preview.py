@@ -2,6 +2,7 @@
 
 import json
 
+from shiboken6 import isValid
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
@@ -45,9 +46,17 @@ class Preview(QDialog):
         self.submit.setEnabled(False)
         self.result.clear()
 
+    def discard(self):
+        self.program = None
+        for picker in self.findChildren(QFileDialog):
+            picker.reject()
+        self.editor.clear()
+        self.invalidate()
+        self.reject()
+
     def load_inputs(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择输入量", "", "JSON (*.json)")
-        if path:
+        if path and isValid(self) and self.program is not None:
             self.invalidate()
             try:
                 self.editor.setPlainText(json.dumps(read_json(path), indent=2))
@@ -55,6 +64,8 @@ class Preview(QDialog):
                 self.result.setPlainText(str(exc))
 
     def calculate(self):
+        if self.program is None:
+            return
         self.invalidate()
         try:
             self.runtime = runtime_for(self.program, parse_json(self.editor.toPlainText()))

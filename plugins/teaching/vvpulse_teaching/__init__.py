@@ -364,9 +364,18 @@ EXPORTS = (
 class Teaching:
     id = "teaching"
     title = "教学实验台"
-    description = "用合成数据观察脉冲滤波、同步降压和 PI 闭环调节，导出电路、逻辑图、设备工程和解析参考。"
+    description = "自检 RC、RL、LC 与降压解析参考，预览合成结果，导出脉冲滤波、同步降压和 PI 闭环实验。"
+
+    @property
+    def panels(self):
+        from vvpulse.panel_api import PanelSpec
+        from .reference_ui import ReferenceLab
+        return {("reference", 1): PanelSpec("教学实验 · 解析参考", ReferenceLab, area="bottom")}
 
     def open(self, parent: object) -> Runtime | None:
+        from shiboken6 import isValid
+        current = getattr(parent, "plugin_session", None)
+        grant = current() if callable(current) else None
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import (
             QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
@@ -376,7 +385,10 @@ class Teaching:
         runtime = bench()
         dialog = QDialog(parent)
         dialog.setObjectName("teachingPreview")
-        dialog.setStyleSheet(
+
+        def live():
+            return isValid(dialog) and (grant is None or grant.active)
+        sheet = (
             "QDialog#teachingPreview, QWidget#lessons, QScrollArea { background: white; }"
             "QLabel { color: #25435f; font-size: 14px; }"
             "QLabel#lesson { font-size: 16px; font-weight: 600; color: #143652; }"
@@ -388,6 +400,16 @@ class Teaching:
             "QPushButton#primary { color: white; background: #007871; border-color: #007871; }"
             "QPushButton#primary:hover { background: #00665f; }"
         )
+        if dialog.palette().window().color().lightness() < 128:
+            sheet += (
+                "QDialog#teachingPreview, QWidget#lessons, QScrollArea { background: #19293b; }"
+                "QLabel, QLabel#lesson { color: #edf5fc; }"
+                "QLabel#guide { background: #19434a; color: #65e1cd; }"
+                "QLabel#status { color: #65e1cd; }"
+                "QPushButton { background: #213549; border-color: #49627b; color: #edf5fc; }"
+                "QPushButton:hover, QPushButton:focus { background: #19434a; border-color: #65e1cd; }"
+            )
+        dialog.setStyleSheet(sheet)
         dialog.setWindowTitle(self.title)
         dialog.setMinimumSize(460, 300)
         available = dialog.screen().availableGeometry()
@@ -448,7 +470,7 @@ class Teaching:
             name, _ = QFileDialog.getSaveFileName(dialog, title, default,
                                                   f"实验文件 (*{extension})",
                                                   options=QFileDialog.DontConfirmOverwrite)
-            if not name:
+            if not name or not live():
                 return
             path = Path(name if name.lower().endswith(extension) else name + extension)
             status.clear()
@@ -467,7 +489,7 @@ class Teaching:
 
         def save_lab(folder, export, message):
             parent_folder = QFileDialog.getExistingDirectory(dialog, f"选择存放新 {folder} 文件夹的位置")
-            if not parent_folder:
+            if not parent_folder or not live():
                 return
             try:
                 export(Path(parent_folder) / folder)
@@ -500,6 +522,16 @@ class Teaching:
         layout.addStretch()
         outer.addWidget(status)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+
+        def reference():
+            from .reference_ui import show_reference
+            if live():
+                show_reference(dialog, grant)
+
+        launch = buttons.addButton("解析参考…", QDialogButtonBox.ActionRole)
+        launch.setToolTip("RC、RL、LC 与理想降压课程自检和结果预览")
+        launch.setAutoDefault(False)
+        launch.clicked.connect(reference)
         buttons.button(QDialogButtonBox.Ok).setText("进入工作台")
         buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
         buttons.button(QDialogButtonBox.Ok).setDefault(True)
@@ -508,9 +540,10 @@ class Teaching:
         buttons.rejected.connect(dialog.reject)
         outer.addWidget(buttons)
         try:
-            return runtime if dialog.exec() else None
+            return runtime if dialog.exec() and live() else None
         finally:
-            dialog.deleteLater()
+            if isValid(dialog):
+                dialog.deleteLater()
 
 
 provider = Teaching()

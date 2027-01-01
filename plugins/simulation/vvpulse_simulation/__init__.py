@@ -53,6 +53,10 @@ class Simulation:
         from .run_config import choose_action
 
         choice = choose_action(parent)
+        if choice == 5:
+            from .analysis_ui import open_analysis
+            open_analysis(parent)
+            return None
         if choice == 4:
             from .loop_ui import open_loop
             return open_loop(parent)

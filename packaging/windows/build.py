@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from importlib import metadata
 from pathlib import Path
@@ -27,6 +28,12 @@ MODULES = {
     "designer": {"__init__", "model", "canvas", "preview"},
     "bridge": {"__init__", "client", "capture", "preview"},
 }
+# Admitted plugin revisions only. Compare every byte against lock.json at staging.
+MODULES['teaching'].update(['buck_ref', 'lc_ref', 'lc_worker', 'reference_ui', 'references', 'step_ref'])
+MODULES['recordings'].update(['analysis', 'cadence', 'compare', 'favorites', 'favorites_ui', 'jobs', 'peak_bins', 'review_ui', 'seek_frame'])
+MODULES['logic'].update(['delay_trace', 'diagnostics', 'inspection', 'unit_check'])
+MODULES['simulation'].update(['analysis', 'analysis_ui', 'convergence', 'error_metrics', 'time_audit'])
+MODULES['designer'].update(['check_preview', 'crossings', 'design_checks', 'map_check', 'overlap', 'rename_plan'])
 PLUGINS = tuple(MODULES)
 HELP_FILES = ("index.json", "overview.png", "intro.mp4")
 WHEEL_INFO = ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD", "licenses/LICENSE")
@@ -47,12 +54,37 @@ def help_files(package, name):
     return [root / file for file in HELP_FILES]
 
 
+def verify_modules(name, folder):
+    """Never let staging silently discard a new runtime dependency."""
+    actual = {p.relative_to(folder).as_posix() for p in folder.rglob("*.py")}
+    expected = {f"{stem}.py" for stem in MODULES[name]}
+    if actual != expected:
+        raise ValueError(f"{name}: missing {sorted(expected-actual)}, unexpected {sorted(actual-expected)}")
+
+
+def verify_installed(name, staged, installed):
+    """Compare an independent pip target with the frozen payload, including data."""
+    package = f"vvpulse_{name}"
+    verify_modules(name, staged / package)
+    verify_modules(name, installed / package)
+    expected = {p.relative_to(staged) for p in staged.rglob("*") if p.is_file()}
+    actual = {p.relative_to(installed) for p in installed.rglob("*") if p.is_file()}
+    info = Path(f"{package}-{VERSION}.dist-info")
+    generated = {info / f for f in ("INSTALLER", "REQUESTED", "direct_url.json")}
+    if actual - generated != expected:
+        raise ValueError(f"Independent install differs from staged files for {name}")
+    for path in expected - {info / "RECORD"}:
+        if (installed / path).read_bytes() != (staged / path).read_bytes():
+            raise ValueError(f"Independent install differs at {path}")
+
+
 def stage_plugins(dest, work):
     """Build fresh wheels from explicit source files. No developer caches or recordings."""
     sources = []
     for name in PLUGINS:
         source = ROOT / "plugins" / name
         package = f"vvpulse_{name}"
+        verify_modules(name, source / package)
         project = tomllib.loads((source / "pyproject.toml").read_text("utf-8"))["project"]
         if (project["name"] != f"vvpulse-{name}" or project["version"] != VERSION
                 or project["dependencies"] != [f"vvpulse=={VERSION}"]
@@ -96,6 +128,22 @@ def stage_plugins(dest, work):
             name, "vvpulse.providers", f"{package}:provider"
         ) or not (plugin / package / "__init__.py").is_file():
             raise ValueError(f"Invalid provider {package}")
+        # Build a second time without filtering the package through MODULES.
+        independent = work / "independent" / name
+        independent.mkdir(parents=True)
+        for file in ("pyproject.toml", "LICENSE"):
+            shutil.copyfile(ROOT / "plugins" / name / file, independent / file)
+        original = ROOT / "plugins" / name / package
+        for file in original.rglob("*"):
+            if file.resolve() != file:
+                raise ValueError("Redirected component source")
+        shutil.copytree(original, independent / package, ignore=shutil.ignore_patterns("__pycache__"))
+        installed = work / "installed" / name
+        subprocess.run([sys.executable, "-I", "-m", "pip", "install", "--disable-pip-version-check",
+                        "--no-index", "--no-cache-dir", "--no-deps", "--no-build-isolation",
+                        "--no-compile", "--target", installed, independent], check=True, cwd=work)
+        verify_installed(name, plugin, installed)
+        print(f"Independent installation matches: {name}", flush=True)
     write_removal_list(dest)
 
 
@@ -164,13 +212,41 @@ def freeze_environment():
     return env
 
 
+"""Build with the same pinned PyInstaller and CPython as the Windows host."""
+def make_lc(dist, work, component, env):
+    import hashlib
+    from pathlib import Path
+    import subprocess
+    import sys
+    names = ("buck_ref", "lc_ref", "step_ref", "references", "lc_worker")
+    hashes = {n: hashlib.sha256((component / (n + ".py")).read_bytes()).hexdigest() for n in names}
+    script = work / "lc_entry.py"
+    script.write_text(Path(__file__).with_name("lc_entry.py").read_text("utf8").replace(
+        "{}  # LC_INPUTS", repr(hashes)), "utf8")
+    subprocess.run([
+        sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noupx",
+        "--log-level", "WARN", "--name", "VVPulseLC", "--distpath", work / "private",
+        "--workpath", work / "helper-build", "--specpath", work,
+        "--hidden-import", "decimal", "--hidden-import", "concurrent.futures",
+        "--hidden-import", "dataclasses", "--hidden-import", "math", "--hidden-import", "json",
+        "--hidden-import", "fractions", "--hidden-import", "typing", "--hidden-import", "__future__",
+        "--exclude-module", "PySide6", script,
+    ], cwd=work, env=env, check=True)
+    root = work / "private" / "VVPulseLC"
+    return root, {f.relative_to(root).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
+                  for f in sorted(root.rglob("*")) if f.is_file()}
+
+
 def freeze(dist, work):
     plugins = dist / "components"
     manifest = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                 for root in sorted(plugins.iterdir()) for p in sorted(root.rglob("*")) if p.is_file()}
+    helper, lc_files = make_lc(dist, work, plugins / "teaching" / "vvpulse_teaching", freeze_environment())
+    check_runtime_files(helper / "_internal")
     launcher = work / "launcher.py"
     launcher.write_text((HERE / "launcher.py").read_text("utf-8").replace(
-        "{}  # BUILD_MANIFEST", repr(manifest)), "utf-8")
+        "{}  # BUILD_MANIFEST", repr(manifest)).replace(
+        "{}  # LC_FILES", repr(lc_files)), "utf-8")
     # Reuse the generated artwork for Inno after the scratch directory is gone.
     icon = dist / "VVPulse.ico"
     make_icon(icon)
@@ -193,6 +269,7 @@ def freeze(dist, work):
         "--paths", ROOT, "--distpath", dist, "--workpath", work, "--specpath", work,
         *options, launcher,
     ], cwd=ROOT, env=freeze_environment(), check=True)
+    helper.rename(dist / "VVPulse" / "VVPulseLC")
     internal = dist / "VVPulse" / "_internal"
     isolate_build_metadata(internal, work)
     check_runtime_files(internal)
@@ -286,6 +363,18 @@ def notices(host):
     shutil.copyfile(ROOT / "docs" / "installation.md", folder / "installation.md")
 
 
+def _move_probe(source, target):
+    """Only for freshly created smoke directories after the child has exited."""
+    for attempt in range(6):
+        try:
+            source.rename(target)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or attempt == 5 or target.exists():
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def smoke(host, plugins):
     """Probe standalone, all together, and after removal. Never import an external provider."""
     exe = host / "VVPulse.exe"
@@ -302,15 +391,25 @@ def smoke(host, plugins):
     with tempfile.TemporaryDirectory(dir=host) as scratch:
         staged = Path(scratch) / "user-plugins"
         for name in PLUGINS:
+            shutil.copytree(plugins / name, added)
+            try:
+                check(name)
+                subprocess.run([exe, "--check-feature", name], cwd=scratch, check=True, timeout=45,
+                               env={**os.environ, "VVPULSE_BUILD_CHECK": "1"})
+                print(f"Standalone frozen feature passed: {name}", flush=True)
+            finally:
+                _move_probe(added, Path(scratch) / name)
+            check()
+        for name in PLUGINS:
             shutil.copytree(plugins / name, staged, dirs_exist_ok=True)
-            staged.rename(added)
+            _move_probe(staged, added)
             try:
                 check(*PLUGINS[:PLUGINS.index(name) + 1])
                 if name == PLUGINS[-1]:
                     subprocess.run([exe, "--check-preview"], check=True, timeout=45,
                                    env={**os.environ, "VVPULSE_BUILD_CHECK": "1"})
             finally:
-                added.rename(staged)
+                _move_probe(added, staged)
     check()
 
 

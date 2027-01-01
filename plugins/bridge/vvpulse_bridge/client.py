@@ -5,6 +5,7 @@ icomm/api/local_agent.py by Artorias-Adon. The author also licenses this
 adaptation under MIT. See docs/bridge.md.
 """
 
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import os
@@ -99,13 +100,30 @@ def _unique(items):
     return result
 
 
-def _reply(raw: bytes, request_id: str):
+def _sample_numbers(value, key=None):
+    # Only source seconds need decimal precision. Keep v1 values as int/float/bool.
+    if isinstance(value, Decimal) and key != "timestamp":
+        return float(value)
+    if isinstance(value, dict):
+        for name, item in value.items():
+            value[name] = _sample_numbers(item, name)
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            value[i] = _sample_numbers(item)
+    return value
+
+
+def _reply(raw: bytes, request_id: str, *, samples=False):
     if len(raw) > RESPONSE_LIMIT + 1 or not raw.endswith(b"\n") or b"\n" in raw[:-1]:
         raise ValueError("本机响应超长或格式错误。")
     try:
-        obj = json.loads(raw[:-1].decode("utf-8"), object_pairs_hook=_unique)
-        json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    except (ValueError, OverflowError, RecursionError):
+        obj = json.loads(raw[:-1].decode("utf-8"), object_pairs_hook=_unique,
+                         parse_float=Decimal if samples else float)
+        if samples:
+            _sample_numbers(obj)
+        # Validation only. Never reparse the serialized decimal strings.
+        json.dumps(obj, ensure_ascii=False, allow_nan=False, default=str).encode("utf-8")
+    except (ValueError, InvalidOperation, OverflowError, RecursionError):
         raise ValueError("本机响应不是有效 UTF-8 JSON。") from None
     if (not isinstance(obj, dict) or obj.get("id") != request_id
             or type(obj.get("version")) is not int or obj["version"] != 1):
@@ -172,7 +190,8 @@ class LocalReader:
                     if client.state() == QLocalSocket.UnconnectedState:
                         raise ConnectionError("本机响应中断。")
                     time.sleep(0.001)
-            result = _reply(bytes(client.read(RESPONSE_LIMIT + 1)), request_id)
+            result = _reply(bytes(client.read(RESPONSE_LIMIT + 1)), request_id,
+                            samples=method in ("point.snapshot", "point.read"))
             self._wait()
             return result
         finally:
